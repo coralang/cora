@@ -11,13 +11,24 @@
 #define CORA_LEXER_LEXER_H
 
 #include <Cora/Lexer/Config.h>
-#include <Cora/Lexer/TokenList.h>
+#include <Cora/Lexer/Token.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
 
 namespace cora::lexer {
+
+/**
+ * @brief Scans `source` into a compact structure-of-arrays token stream.
+ *
+ * The returned stream includes the terminating `T_EOF` token.
+ *
+ * @param[in] source Source bytes; must outlive any use of the returned views.
+ * @param[in] config Lexer policy.
+ * @return Lossless token stream for the source.
+ */
+[[nodiscard]] TokenStream lex(std::string_view source, Config config = {});
 
 /**
  * @brief Single-pass, allocation-free lexer over one source buffer.
@@ -54,29 +65,6 @@ class Lexer final {
      * @return Next token, including trivia and error tokens.
      */
     [[nodiscard]] Token next() noexcept;
-
-    /**
-     * @brief Scans the remaining source into an owning token list.
-     *
-     * @return All tokens through the terminating `T_EOF`.
-     */
-    [[nodiscard]] TokenList<> lex();
-
-    /**
-     * @brief Rewinds the scanner to the first byte.
-     *
-     * @note The source view and configuration are retained.
-     */
-    void reset() noexcept { m_pos = 0; }
-
-    /// @brief Returns the byte offset of the next unscanned character.
-    [[nodiscard]] std::size_t position() const noexcept { return m_pos; }
-
-    /// @brief Returns the borrowed source buffer.
-    [[nodiscard]] std::string_view source() const noexcept { return m_source; }
-
-    /// @brief Returns the active lexer policy.
-    [[nodiscard]] Config config() const noexcept { return m_config; }
 
    private:
     /**

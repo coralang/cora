@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <string_view>
+#include <vector>
 
 /** @brief Miscellaneous token tags: EOF, identifiers, literals, and doc
  * comments. */
@@ -107,42 +108,37 @@
     F(T_TBOOL, "bool")
 
 /** @brief Error token tags produced for malformed source text. */
-#define ERROR_TOKENS                                                          \
-    /* General/Character-level errors  */                                     \
-    F(T_ERR_UNKNOWN_CHAR, "unknown character")                                \
-    F(T_ERR_INVALID_UTF8, "invalid UTF-8 encoding")                           \
-    F(T_ERR_NULL_CHAR, "null character in source")                            \
-    F(T_ERR_UNICODE_HOMOGLYPH, "unicode homoglyph in identifier")             \
-    F(T_ERR_BIDI_CONTROL_CHAR, "bidirectional control character")             \
-    /* Comment errors */                                                      \
-    F(T_ERR_UNTERMINATED_COMMENT, "unterminated comment")                     \
-    /* Identifier & prefix errors */                                          \
-    F(T_ERR_INVALID_IDENTIFIER, "invalid identifier")                         \
-    F(T_ERR_UNKNOWN_LITERAL_PREFIX, "unknown literal prefix")                 \
-    F(T_ERR_UNKNOWN_LIFETIME_PREFIX, "unknown lifetime prefix")               \
-    F(T_ERR_INVALID_RAW_STRING_PREFIX, "invalid raw string prefix")           \
-    /* String & character literal errors */                                   \
-    F(T_ERR_UNTERMINATED_STRING, "unterminated string literal")               \
-    F(T_ERR_UNTERMINATED_CHAR, "unterminated char literal")                   \
-    F(T_ERR_EMPTY_CHAR_LITERAL, "empty char literal")                         \
-    F(T_ERR_MULTI_CHAR_IN_CHAR_LITERAL, "multi-character char literal")       \
-    F(T_ERR_INVALID_ESCAPE_SEQUENCE, "invalid escape sequence")               \
-    F(T_ERR_INVALID_UNICODE_ESCAPE, "invalid unicode escape")                 \
-    F(T_ERR_INVALID_HEX_ESCAPE, "invalid hex escape")                         \
-    F(T_ERR_UNESCAPED_CONTROL_CHAR, "unescaped control character in string")  \
-    /* Numeric literal errors */                                              \
-    F(T_ERR_EMPTY_NUMERIC_DIGITS, "empty numeric digits")                     \
-    F(T_ERR_INVALID_DIGIT_FOR_BASE, "invalid digit for base")                 \
-    F(T_ERR_EMPTY_EXPONENT, "empty exponent")                                 \
-    F(T_ERR_HEX_FLOAT_MISSING_EXPONENT, "hex float missing exponent")         \
-    F(T_ERR_INVALID_NUMERIC_SUFFIX, "invalid numeric suffix")                 \
-    F(T_ERR_NUMERIC_OVERFLOW, "numeric overflow")                             \
-    /* Preprocessor / directive errors */                                     \
-    F(T_ERR_UNTERMINATED_HEADER_NAME, "unterminated header name")             \
-    F(T_ERR_INVALID_PREPROCESSOR_DIRECTIVE, "invalid preprocessor directive") \
-    F(T_ERR_TRAILING_TOKENS_IN_DIRECTIVE, "trailing tokens in directive")     \
-    F(T_ERR_STRAY_BACKSLASH_NEWLINE, "stray backslash-newline")               \
-    /* Other errors */                                                        \
+#define ERROR_TOKENS                                                         \
+    /* General/Character-level errors  */                                    \
+    F(T_ERR_UNKNOWN_CHAR, "unknown character")                               \
+    F(T_ERR_INVALID_UTF8, "invalid UTF-8 encoding")                          \
+    F(T_ERR_NULL_CHAR, "null character in source")                           \
+    F(T_ERR_UNICODE_HOMOGLYPH, "unicode homoglyph in identifier")            \
+    F(T_ERR_BIDI_CONTROL_CHAR, "bidirectional control character")            \
+    /* Comment errors */                                                     \
+    F(T_ERR_UNTERMINATED_COMMENT, "unterminated comment")                    \
+    /* Identifier & prefix errors */                                         \
+    F(T_ERR_INVALID_IDENTIFIER, "invalid identifier")                        \
+    F(T_ERR_UNKNOWN_LITERAL_PREFIX, "unknown literal prefix")                \
+    F(T_ERR_UNKNOWN_LIFETIME_PREFIX, "unknown lifetime prefix")              \
+    F(T_ERR_INVALID_RAW_STRING_PREFIX, "invalid raw string prefix")          \
+    /* String & character literal errors */                                  \
+    F(T_ERR_UNTERMINATED_STRING, "unterminated string literal")              \
+    F(T_ERR_UNTERMINATED_CHAR, "unterminated char literal")                  \
+    F(T_ERR_EMPTY_CHAR_LITERAL, "empty char literal")                        \
+    F(T_ERR_MULTI_CHAR_IN_CHAR_LITERAL, "multi-character char literal")      \
+    F(T_ERR_INVALID_ESCAPE_SEQUENCE, "invalid escape sequence")              \
+    F(T_ERR_INVALID_UNICODE_ESCAPE, "invalid unicode escape")                \
+    F(T_ERR_INVALID_HEX_ESCAPE, "invalid hex escape")                        \
+    F(T_ERR_UNESCAPED_CONTROL_CHAR, "unescaped control character in string") \
+    /* Numeric literal errors */                                             \
+    F(T_ERR_EMPTY_NUMERIC_DIGITS, "empty numeric digits")                    \
+    F(T_ERR_INVALID_DIGIT_FOR_BASE, "invalid digit for base")                \
+    F(T_ERR_EMPTY_EXPONENT, "empty exponent")                                \
+    F(T_ERR_HEX_FLOAT_MISSING_EXPONENT, "hex float missing exponent")        \
+    F(T_ERR_INVALID_NUMERIC_SUFFIX, "invalid numeric suffix")                \
+    F(T_ERR_NUMERIC_OVERFLOW, "numeric overflow")                            \
+    /* Other errors */                                                       \
     F(T_ERR_UNKNOWN, "unknown error")
 
 /**
@@ -188,12 +184,6 @@ enum class LexerError {
     HexFloatMissingExponent,  ///< Hex float without a `p`/`P` exponent.
     InvalidNumericSuffix,     ///< Invalid characters trailing a number.
     NumericOverflow,          ///< Literal exceeds the target integer width.
-
-    // Preprocessor / Directive-specific
-    UnterminatedHeaderName,        ///< Missing `>` or `"` in `#include`.
-    InvalidPreprocessorDirective,  ///< Unknown or malformed directive.
-    TrailingTokensInDirective,     ///< Extra tokens after a directive body.
-    StrayBackslashNewline,         ///< Whitespace between `\` and the newline.
 };
 
 namespace cora {
@@ -213,6 +203,7 @@ namespace cora {
  */
 struct Token final {
     using Index = std::uint32_t;  ///< Token index into a token list.
+    using Start = std::uint32_t;  ///< Token start byte offset.
 
    public:
     /**
@@ -307,24 +298,10 @@ std::ostream& operator<<(std::ostream& os, const Token::Loc& loc) noexcept;
  */
 std::ostream& operator<<(std::ostream& os, const Token& token) noexcept;
 
-struct TokenStream final {
-    std::string_view source;
-    std::vector<Token::Tag> tags;
-    std::vector<uint32_t> starts;
-    std::vector<uint32_t> ends;
-
-    std::string_view slice(Token::Index idx) const noexcept {
-        return source.substr(starts[idx], ends[idx] - starts[idx]);
-    }
-
-    std::string_view trivia(Token::Index idx) const noexcept {
-        uint32_t prev_end = (idx == 0) ? 0 : ends[idx - 1];
-        return source.substr(prev_end, starts[idx] - prev_end);
-    }
-
-    bool is_adjacent(Token::Index a, Token::Index b) const noexcept {
-        return ends[a] == starts[b];
-    }
+// 5 bytes per token: parallel arrays. No end offset stored.
+struct TokenStream {
+    std::vector<Token::Tag> tags;      // 1 B
+    std::vector<Token::Start> starts;  // 4 B
 };
 
 }  // namespace cora

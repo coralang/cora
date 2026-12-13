@@ -148,23 +148,25 @@ Token Lexer::makeToken(Token::Tag tag, std::size_t start) const noexcept {
     return token;
 }
 
+TokenStream lex(std::string_view source, Config config) {
+    TokenStream stream;
+    Lexer scanner(source, config);
+    for (;;) {
+        const Token token = scanner.next();
+        stream.tags.push_back(token.tag);
+        stream.starts.push_back(token.loc.start);
+        if (token.tag == Token::Tag::T_EOF) {
+            return stream;
+        }
+    }
+}
+
 Token Lexer::next() noexcept {
     Token trivia{};
     if (skipTrivia(trivia)) {
         return trivia;
     }
     return scanToken();
-}
-
-TokenList<> Lexer::lex() {
-    TokenList<> tokens;
-    for (;;) {
-        const Token token = next();
-        tokens.append(token);
-        if (token.tag == Token::Tag::T_EOF) {
-            return tokens;
-        }
-    }
 }
 
 bool Lexer::skipTrivia(Token& documentation) noexcept {

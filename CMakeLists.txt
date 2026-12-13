@@ -19,6 +19,7 @@ option(CORA_ENABLE_NATIVE_OPTIMIZATIONS
     "Optimize for the build host (disabled when cross-compiling)" OFF
 )
 option(CORA_BUILD_TOOLS "Build Cora command-line tools" ON)
+option(CORA_BUILD_SAMPLES "Build Cora sample programs" ON)
 option(CORA_BUILD_BENCHMARKS "Build Cora microbenchmarks" OFF)
 option(CORA_ENABLE_CLANG_TIDY "Run clang-tidy while compiling" OFF)
 set(CLANG_FORMAT_EXECUTABLE "clang-format" CACHE STRING
@@ -236,6 +237,10 @@ add_subdirectory(src)
 
 if(CORA_BUILD_TOOLS)
     add_subdirectory(tools)
+endif()
+
+if(CORA_BUILD_SAMPLES)
+    add_subdirectory(samples)
 endif()
 
 if(BUILD_TESTING)

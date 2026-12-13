@@ -6,7 +6,7 @@
  * diagnostics can name any token without maintaining a second list.
  */
 
-#include <Cora/Lexer/TokenNames.h>
+#include <Cora/Lexer/Token.h>
 
 #include <string>
 

@@ -1,36 +1,78 @@
 /**
  * @file Writer.h
- * @brief Declares serialization of CIR into the versioned disk format.
+ * @brief Declares serialization of a chunked CIR `Module` to disk.
  */
 #ifndef CORA_CIR_WRITER_H
 #define CORA_CIR_WRITER_H
 
+// Disk image layout (all integers little-endian):
+//
+//   Header (52 bytes):
+//     magic "CORA" (4)   version=1 (4)   kind=0 (4)   flags=0 (4)
+//     payload_len (4)    digest BLAKE3(payload) (32)
+//
+//   The design text lists an eight-byte payload length, but a 52-byte header
+//   with a 32-byte digest can only fit a 32-bit length. Payloads are already
+//   indexed by 32-bit counts, so the length is stored as one `u32`.
+//
+//   Payload:
+//     line_starts:   u32 count, then u32 × count
+//     imports:       u32 count, then per import u32 length + bytes
+//     decls:         u32 count, then DeclRecord × count,
+//                    then u32 name_pool_len + name_pool bytes
+//     chunks:        u32 count, then ChunkHeader × count,
+//                    then per chunk: ops, data, src, extra, strings
+//
+//   DeclRecord:
+//     u32 name_off, u32 name_len, u8 kind, u8 is_export, u8 flags[2],
+//     u8 sig_hash[32], u8 body_hash[32], u32 chunk_index
+//
+//   ChunkHeader:
+//     u32 decl_src_start, u32 n_op, u32 n_extra,
+//     u32 strings_bytes_len, u32 strings_lengths_len
+//
+//   Chunk payload:
+//     op[]      u8  × n_op
+//     data[]    u32 × 2 × n_op
+//     src[]     u32 × n_op
+//     extra[]   u32 × n_extra
+//     strings   u32 × strings_lengths_len, then u8 × strings_bytes_len
+//
+// No paths, file IDs, or timestamps are stored, so the same module always
+// produces the same bytes.
+
 #include <Cora/CIR/CIR.h>
 
+#include <cstddef>
 #include <ostream>
+#include <vector>
 
 namespace cora::cir {
+
 /**
- * @brief Serializes verified CIR into the little-endian disk format.
+ * @brief Serializes a CIR module into the versioned little-endian image.
  *
- * The writer emits a fixed header, packed instruction records, extra
- * payload words, the string pool, per-instruction source records, and a
- * typed/CFG metadata section. The image is self-contained and can be
- * memory-mapped for allocation-free reads through `CIRView`.
+ * The payload is assembled in memory and sealed with its fixed header,
+ * including the BLAKE3 payload digest. The writer never mutates `module`.
  */
 class Writer {
    public:
     /**
-     * @brief Writes `cir` to `os`.
+     * @brief Writes `module` to `os` as a complete image.
      *
-     * @param[in] cir Representation to serialize; must satisfy
-     *        `invariants_hold()` and pass `Verifier`.
+     * @param[in] module Module to serialize.
      * @param[in,out] os Destination stream.
-     * @throws std::runtime_error When the host is not little-endian, the
-     *         CIR is invalid or oversized, verification fails, or the
-     *         stream cannot accept the image.
+     * @throws std::runtime_error When the stream rejects a write.
      */
-    static void write(const CIR& cir, std::ostream& os);
+    static void write(const Module& module, std::ostream& os);
+
+    /**
+     * @brief Encodes `module` into `buffer`, replacing its contents.
+     *
+     * @param[in] module Module to serialize.
+     * @param[out] buffer Destination bytes.
+     */
+    static void write(const Module& module, std::vector<std::byte>& buffer);
 };
 
 }  // namespace cora::cir

@@ -11,8 +11,7 @@
  * boundaries rather than aborting the file.
  */
 
-#include <Cora/Core/DiagnosticCodes.h>
-#include <Cora/Lexer/TokenNames.h>
+#include <Cora/Lexer/Lexer.h>
 #include <Cora/Parser/Parser.h>
 
 #include <algorithm>
@@ -22,6 +21,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -39,6 +39,12 @@ using Tag = Token::Tag;  ///< Short alias for lexer token tags.
  * @param[in] index Candidate node index.
  * @return True unless `index` is `NNull`.
  */
+[[nodiscard]] std::string tokenDisplayName(Token::Tag tag) {
+    std::ostringstream out;
+    out << tag;
+    return out.str();
+}
+
 [[nodiscard]] bool isNode(Node::NIndex index) noexcept {
     return index != Node::NNull;
 }
@@ -196,13 +202,21 @@ using Tag = Token::Tag;  ///< Short alias for lexer token tags.
 // Construction / lifecycle
 // -----------------------------------------------------------------------
 
-Parser::Parser(ast::AST& ast, Config config) : m_ast(ast), m_config(config) {}
+Parser::Parser(std::string_view source, Config config) : m_config(config) {
+    m_ast.source.assign(source);
+    m_ast.tokens = lexer::lex(m_ast.source);
+}
 
 Parser::ListRange Parser::commitList(std::size_t start) {
     const std::size_t count = m_list_scratch.size() - start;
     ListRange range;
     if (count != 0) {
-        range.at = m_ast.addExtra(m_list_scratch.data() + start, count);
+        range.at = static_cast<Node::EIndex>(m_ast.extra_data.size());
+        m_ast.extra_data.push_back(static_cast<std::uint32_t>(count));
+        m_ast.extra_data.insert(
+            m_ast.extra_data.end(),
+            m_list_scratch.begin() + static_cast<std::ptrdiff_t>(start),
+            m_list_scratch.end());
         range.count = static_cast<std::uint32_t>(count);
     }
     m_list_scratch.resize(start);
@@ -210,7 +224,9 @@ Parser::ListRange Parser::commitList(std::size_t start) {
 }
 
 const ast::AST& Parser::parse() {
-    m_ast.nodes.clear();
+    m_ast.tags.clear();
+    m_ast.main_token.clear();
+    m_ast.data_column.clear();
     m_ast.extra_data.clear();
     m_ast.extra_data.push_back(Node::ENull);
     m_ast.root = Node::NNull;
@@ -224,7 +240,7 @@ const ast::AST& Parser::parse() {
     m_emitting = true;
 
     for (std::size_t index = 0; index < m_limit; ++index) {
-        const Tag tag = m_ast.tokens.tag(index);
+        const Tag tag = m_ast.tokenTag(index);
         if (tag > Tag::ERROR_START && tag < Tag::ERROR_END) {
             DiagID id = DiagID::err_invalid_token;
             if (tag == Tag::T_ERR_UNTERMINATED_STRING)
@@ -237,7 +253,7 @@ const ast::AST& Parser::parse() {
                 id = DiagID::err_invalid_utf8;
             const std::string message =
                 id == DiagID::err_invalid_token
-                    ? format_diag(id, std::string_view(token_display_name(tag)))
+                    ? format_diag(id, std::string_view(tokenDisplayName(tag)))
                     : format_diag(id);
             report(id, tokenSpan(static_cast<Node::TIndex>(index)), message);
         }
@@ -251,8 +267,8 @@ const ast::AST& Parser::parse() {
 void Parser::finishRoot() {
     Node::Data data{};
     const ListRange declarations = commitList(0);
-    data.extra_data.at = declarations.at;
-    data.extra_data.count = declarations.count;
+    data.list.start = declarations.at;
+    data.list.len = declarations.count;
     const Node::TIndex first =
         m_ast.decls.empty() ? Node::TNull : m_ast.decls.front().first_token;
     const Node::TIndex last =
@@ -298,17 +314,17 @@ void Parser::addParsedDecl(Node::NIndex node, std::size_t node_begin,
 // Cursor / token helpers
 // -----------------------------------------------------------------------
 Token Parser::peek(std::size_t lookahead) const {
-    const std::size_t limit = std::min(m_limit, m_ast.tokens.size());
+    const std::size_t limit = std::min(m_limit, m_ast.tokenCount());
     const std::size_t index = m_cursor + lookahead;
     if (index < limit) {
-        return m_ast.tokens.token(index);
+        return m_ast.token(index);
     }
 
     Token eof{};
     eof.tag = Tag::T_EOF;
     std::size_t offset = m_ast.source.size();
-    if (limit < m_ast.tokens.size()) {
-        offset = m_ast.tokens.start(limit);
+    if (limit < m_ast.tokenCount()) {
+        offset = m_ast.tokenStart(limit);
     }
     eof.loc.start = static_cast<std::uint32_t>(offset);
     eof.loc.end = static_cast<std::uint32_t>(offset);
@@ -323,7 +339,7 @@ Token Parser::advance() {
     if (atEnd()) {
         return peek();
     }
-    return m_ast.tokens.token(m_cursor++);
+    return m_ast.token(m_cursor++);
 }
 
 bool Parser::check(Token::Tag tag) const { return peekTag() == tag; }
@@ -370,12 +386,12 @@ bool Parser::expect(Token::Tag tag) {
 }
 
 bool Parser::atEnd() const {
-    const std::size_t limit = std::min(m_limit, m_ast.tokens.size());
+    const std::size_t limit = std::min(m_limit, m_ast.tokenCount());
     return !m_emitting || m_cursor >= limit;
 }
 
 ast::Node::TIndex Parser::currentIndex() const noexcept {
-    const std::size_t limit = std::min(m_limit, m_ast.tokens.size());
+    const std::size_t limit = std::min(m_limit, m_ast.tokenCount());
     if (m_cursor >= limit) {
         return Node::TNull;
     }
@@ -390,18 +406,18 @@ ast::Node::TIndex Parser::previousIndex() const noexcept {
 }
 
 std::size_t Parser::contentTokenCount() const noexcept {
-    if (m_ast.tokens.size() == 0) {
+    if (m_ast.tokenCount() == 0) {
         return 0;
     }
-    return m_ast.tokens.tag(m_ast.tokens.size() - 1) == Tag::T_EOF
-               ? m_ast.tokens.size() - 1
-               : m_ast.tokens.size();
+    return m_ast.tokenTag(m_ast.tokenCount() - 1) == Tag::T_EOF
+               ? m_ast.tokenCount() - 1
+               : m_ast.tokenCount();
 }
 
 void Parser::markLimitIfNeeded() { m_limit = contentTokenCount(); }
 
 bool Parser::isIdentifierText(std::size_t index, std::string_view text) const {
-    if (index >= m_ast.tokens.size()) {
+    if (index >= m_ast.tokenCount()) {
         return false;
     }
     return m_ast.tokenText(static_cast<Node::TIndex>(index)) == text;
@@ -415,17 +431,17 @@ bool Parser::looksLikeGenericArgs() const {
     // Require `name<...` to be adjacent, which makes ordinary comparisons
     // such as `a < b` much less likely to be mistaken for generic args.
     const std::size_t open = m_cursor;
-    if (open == 0 || m_ast.tokens.end(open - 1) != m_ast.tokens.start(open)) {
+    if (open == 0 || m_ast.tokenEnd(open - 1) != m_ast.tokenStart(open)) {
         return false;
     }
 
     std::size_t index = open + 1;
     int depth = 1;
-    const std::size_t limit = std::min(m_limit, m_ast.tokens.size());
+    const std::size_t limit = std::min(m_limit, m_ast.tokenCount());
     const std::size_t scan_end = std::min(limit, index + 128);
 
     for (; index < scan_end; ++index) {
-        const Tag tag = m_ast.tokens.tag(index);
+        const Tag tag = m_ast.tokenTag(index);
         switch (tag) {
             case Tag::T_LT:
                 ++depth;
@@ -462,7 +478,7 @@ bool Parser::looksLikeGenericArgs() const {
 
         if (depth <= 0) {
             const Tag next =
-                index + 1 < limit ? m_ast.tokens.tag(index + 1) : Tag::T_EOF;
+                index + 1 < limit ? m_ast.tokenTag(index + 1) : Tag::T_EOF;
             return next == Tag::T_LPAREN || next == Tag::T_LCURLY ||
                    next == Tag::T_COLONCOLON || next == Tag::T_DOT;
         }
@@ -499,8 +515,8 @@ void Parser::errorExpected(Token::Tag expected) {
     const Token found = peek();
     const std::string message =
         format_diag(DiagID::err_expected_token,
-                    std::string_view(token_display_name(expected)),
-                    std::string_view(token_display_name(found.tag)));
+                    std::string_view(tokenDisplayName(expected)),
+                    std::string_view(tokenDisplayName(found.tag)));
     report(DiagID::err_expected_token, tokenSpan(found), message);
 }
 
@@ -512,7 +528,7 @@ void Parser::errorUnexpectedEof() {
 void Parser::errorUnclosed(Token::Tag delimiter) {
     const std::string message =
         format_diag(DiagID::err_unclosed_delimiter,
-                    std::string_view(token_display_name(delimiter)));
+                    std::string_view(tokenDisplayName(delimiter)));
     report(DiagID::err_unclosed_delimiter, tokenSpan(peek()), message);
 }
 
@@ -522,15 +538,15 @@ void Parser::warnMissingSemicolon() {
 }
 
 SourceSpan Parser::tokenSpan(ast::Node::TIndex index) const {
-    if (index == Node::TNull || index >= m_ast.tokens.size()) {
+    if (index == Node::TNull || index >= m_ast.tokenCount()) {
         const Token eof = peek();
         return SourceSpan{m_ast.file_id,
                           static_cast<std::uint32_t>(eof.loc.start),
                           static_cast<std::uint32_t>(eof.loc.end)};
     }
     return SourceSpan{m_ast.file_id,
-                      static_cast<std::uint32_t>(m_ast.tokens.start(index)),
-                      static_cast<std::uint32_t>(m_ast.tokens.end(index))};
+                      static_cast<std::uint32_t>(m_ast.tokenStart(index)),
+                      static_cast<std::uint32_t>(m_ast.tokenEnd(index))};
 }
 
 SourceSpan Parser::tokenSpan(const Token& token) const {
@@ -743,8 +759,8 @@ ast::Node::NIndex Parser::parseImportDecl() {
 
     const ListRange path = commitList(path_start);
     Node::Data data{};
-    data.extra_data.at = path.at;
-    data.extra_data.count = path.count;
+    data.list.start = path.at;
+    data.list.len = path.count;
     return makeNode(Node::Tag::ImportDecl, target, data,
                     static_cast<Node::TIndex>(start), previousIndex());
 }
@@ -769,8 +785,8 @@ ast::Node::NIndex Parser::parseStructDecl(bool named) {
     if (!expect(Tag::T_LCURLY)) {
         synchronizeMember();
         Node::Data data{};
-        data.extra_data.at = Node::ENull;
-        data.extra_data.count = 0;
+        data.list.start = Node::ENull;
+        data.list.len = 0;
         return makeNode(Node::Tag::StructDecl, name, data,
                         static_cast<Node::TIndex>(start), previousIndex());
     }
@@ -800,8 +816,8 @@ ast::Node::NIndex Parser::parseStructDecl(bool named) {
 
     const ListRange fields = commitList(field_list);
     Node::Data data{};
-    data.extra_data.at = fields.at;
-    data.extra_data.count = fields.count;
+    data.list.start = fields.at;
+    data.list.len = fields.count;
     return makeNode(Node::Tag::StructDecl, name, data,
                     static_cast<Node::TIndex>(start), previousIndex());
 }
@@ -847,8 +863,8 @@ ast::Node::NIndex Parser::parseStructMember() {
     }
 
     Node::Data data{};
-    data.let_decl.type = type;
-    data.let_decl.init = init;
+    data.pair.a = type;
+    data.pair.b = init;
     return makeNode(Node::Tag::FieldDecl, name, data, name, previousIndex());
 }
 
@@ -877,7 +893,7 @@ ast::Node::NIndex Parser::parseTypeDecl() {
     (void)match(Tag::T_SEMI);
 
     Node::Data data{};
-    data.lhs = target;
+    data.pair.a = target;
     return makeNode(Node::Tag::TypeDecl, name, data,
                     static_cast<Node::TIndex>(start), previousIndex());
 }
@@ -939,12 +955,12 @@ ast::Node::NIndex Parser::parseFnRest(ast::Node::TIndex start_token,
 
     const std::uint32_t param_count =
         static_cast<std::uint32_t>(m_list_scratch.size() - param_list);
+    (void)param_count;
     appendListItem(return_type);
     const ListRange params = commitList(param_list);
     Node::Data data{};
-    data.fn_decl.params = params.at;
-    data.fn_decl.param_count = param_count;
-    data.fn_decl.body = body;
+    data.pair.a = params.at;
+    data.pair.b = body;
 
     return makeNode(Node::Tag::FnDecl, name, data, start_token,
                     previousIndex());
@@ -1017,8 +1033,8 @@ ast::Node::NIndex Parser::parseParam(bool named) {
     }
 
     Node::Data data{};
-    data.param.type = type;
-    data.param.default_value = default_value;
+    data.pair.a = type;
+    data.pair.b = default_value;
     const Node::TIndex main =
         name != Node::TNull ? name : static_cast<Node::TIndex>(start);
     (void)variadic;
@@ -1086,8 +1102,8 @@ ast::Node::NIndex Parser::parseVarDecl(bool consume_semicolon) {
     }
 
     Node::Data data{};
-    data.let_decl.type = type;
-    data.let_decl.init = init;
+    data.pair.a = type;
+    data.pair.b = init;
     return makeNode(tag, name, data, static_cast<Node::TIndex>(start),
                     previousIndex());
 }
@@ -1107,8 +1123,8 @@ ast::Node::NIndex Parser::parseShorthandDecl(bool consume_semicolon) {
     }
 
     Node::Data data{};
-    data.let_decl.type = Node::NNull;
-    data.let_decl.init = init;
+    data.pair.a = Node::NNull;
+    data.pair.b = init;
     return makeNode(Node::Tag::LetDecl, name, data,
                     static_cast<Node::TIndex>(start), previousIndex());
 }
@@ -1133,8 +1149,8 @@ ast::Node::NIndex Parser::parseTypedDecl(bool consume_semicolon) {
     }
 
     Node::Data data{};
-    data.let_decl.type = type;
-    data.let_decl.init = init;
+    data.pair.a = type;
+    data.pair.b = init;
     return makeNode(Node::Tag::LetDecl, name, data,
                     static_cast<Node::TIndex>(start), previousIndex());
 }
@@ -1215,8 +1231,8 @@ ast::Node::NIndex Parser::parseBlock() {
 
     const ListRange statements = commitList(statement_list);
     Node::Data data{};
-    data.extra_data.at = statements.at;
-    data.extra_data.count = statements.count;
+    data.list.start = statements.at;
+    data.list.len = statements.count;
     return makeNode(Node::Tag::Block, static_cast<Node::TIndex>(start), data,
                     static_cast<Node::TIndex>(start), previousIndex());
 }
@@ -1251,16 +1267,20 @@ ast::Node::NIndex Parser::parseIf() {
 
     Node::Data data{};
     if (else_body == Node::NNull) {
-        data.cond_then.cond = cond;
-        data.cond_then.then_body = then_body;
+        data.conditional.cond = cond;
+        data.conditional.then_blk = then_body;
         return makeNode(Node::Tag::IfSimple, static_cast<Node::TIndex>(start),
                         data, static_cast<Node::TIndex>(start),
                         previousIndex());
     }
 
-    data.cond_then_else.cond = cond;
-    data.cond_then_else.then_body = then_body;
-    data.cond_then_else.else_body = else_body;
+    const std::size_t parts_start = beginList();
+    appendListItem(cond);
+    appendListItem(then_body);
+    appendListItem(else_body);
+    const ListRange parts = commitList(parts_start);
+    data.list.start = parts.at;
+    data.list.len = parts.count;
     return makeNode(Node::Tag::IfFull, static_cast<Node::TIndex>(start), data,
                     static_cast<Node::TIndex>(start), previousIndex());
 }
@@ -1279,8 +1299,8 @@ ast::Node::NIndex Parser::parseWhile() {
     const Node::NIndex body = parseBody();
 
     Node::Data data{};
-    data.cond_then.cond = cond;
-    data.cond_then.then_body = body;
+    data.conditional.cond = cond;
+    data.conditional.then_blk = body;
     return makeNode(Node::Tag::While, static_cast<Node::TIndex>(start), data,
                     static_cast<Node::TIndex>(start), previousIndex());
 }
@@ -1293,10 +1313,11 @@ ast::Node::NIndex Parser::parseFor() {
     if (!expect(Tag::T_LPAREN)) {
         (void)match(Tag::T_RPAREN);
         const Node::NIndex body = parseBody();
+        appendListItem(body);
+        const ListRange parts = commitList(part_list);
         Node::Data data{};
-        data.for_c.parts = Node::ENull;
-        data.for_c.part_count = 0;
-        data.for_c.body = body;
+        data.list.start = parts.at;
+        data.list.len = parts.count;
         return makeNode(Node::Tag::ForC, static_cast<Node::TIndex>(start), data,
                         static_cast<Node::TIndex>(start), previousIndex());
     }
@@ -1312,17 +1333,20 @@ ast::Node::NIndex Parser::parseFor() {
         const Node::NIndex body = parseBody();
 
         Node::Data binding_data{};
-        binding_data.let_decl.type = Node::NNull;
-        binding_data.let_decl.init = Node::NNull;
+        binding_data.pair.a = Node::NNull;
+        binding_data.pair.b = Node::NNull;
         const Node::NIndex binding =
             makeNode(Node::Tag::LetDecl, binding_token, binding_data,
                      static_cast<Node::TIndex>(binding_start),
                      static_cast<Node::TIndex>(binding_start));
 
+        appendListItem(binding);
+        appendListItem(iterable);
+        appendListItem(body);
+        const ListRange parts = commitList(part_list);
         Node::Data data{};
-        data.for_range.binding = binding;
-        data.for_range.iterable = iterable;
-        data.for_range.body = body;
+        data.list.start = parts.at;
+        data.list.len = parts.count;
         return makeNode(Node::Tag::ForRange, static_cast<Node::TIndex>(start),
                         data, static_cast<Node::TIndex>(start),
                         previousIndex());
@@ -1334,7 +1358,7 @@ ast::Node::NIndex Parser::parseFor() {
     if (check(Tag::T_IDENT) && peekTag(1) == Tag::T_COLON) {
         int depth = 0;
         for (std::size_t index = m_cursor + 2; index < m_limit; ++index) {
-            const Tag tag = m_ast.tokens.tag(index);
+            const Tag tag = m_ast.tokenTag(index);
             if (isOpen(tag)) {
                 ++depth;
             } else if (isClosing(tag)) {
@@ -1361,17 +1385,20 @@ ast::Node::NIndex Parser::parseFor() {
         const Node::NIndex body = parseBody();
 
         Node::Data binding_data{};
-        binding_data.let_decl.type = Node::NNull;
-        binding_data.let_decl.init = Node::NNull;
+        binding_data.pair.a = Node::NNull;
+        binding_data.pair.b = Node::NNull;
         const Node::NIndex binding =
             makeNode(Node::Tag::LetDecl, binding_token, binding_data,
                      static_cast<Node::TIndex>(binding_start),
                      static_cast<Node::TIndex>(binding_start));
 
+        appendListItem(binding);
+        appendListItem(iterable);
+        appendListItem(body);
+        const ListRange parts = commitList(part_list);
         Node::Data data{};
-        data.for_range.binding = binding;
-        data.for_range.iterable = iterable;
-        data.for_range.body = body;
+        data.list.start = parts.at;
+        data.list.len = parts.count;
         return makeNode(Node::Tag::ForRange, static_cast<Node::TIndex>(start),
                         data, static_cast<Node::TIndex>(start),
                         previousIndex());
@@ -1400,12 +1427,12 @@ ast::Node::NIndex Parser::parseFor() {
     appendListItem(init);
     appendListItem(cond);
     appendListItem(step);
+    appendListItem(body);
 
     const ListRange parts = commitList(part_list);
     Node::Data data{};
-    data.for_c.parts = parts.at;
-    data.for_c.part_count = parts.count;
-    data.for_c.body = body;
+    data.list.start = parts.at;
+    data.list.len = parts.count;
     return makeNode(Node::Tag::ForC, static_cast<Node::TIndex>(start), data,
                     static_cast<Node::TIndex>(start), previousIndex());
 }
@@ -1441,7 +1468,7 @@ ast::Node::NIndex Parser::parseReturn() {
     (void)match(Tag::T_SEMI);
 
     Node::Data data{};
-    data.lhs = value;
+    data.pair.a = value;
     return makeNode(Node::Tag::Return, static_cast<Node::TIndex>(start), data,
                     static_cast<Node::TIndex>(start), previousIndex());
 }
@@ -1465,7 +1492,7 @@ ast::Node::NIndex Parser::parseDefer() {
     const Node::NIndex body = parseStatement();
 
     Node::Data data{};
-    data.lhs = body;
+    data.pair.a = body;
     return makeNode(Node::Tag::Defer, static_cast<Node::TIndex>(start), data,
                     static_cast<Node::TIndex>(start), previousIndex());
 }
@@ -1481,7 +1508,7 @@ ast::Node::NIndex Parser::parseExpressionStatement() {
     }
 
     Node::Data data{};
-    data.lhs = value;
+    data.pair.a = value;
     return makeNode(Node::Tag::ExprStmt, static_cast<Node::TIndex>(start), data,
                     static_cast<Node::TIndex>(start), previousIndex());
 }
@@ -1500,8 +1527,8 @@ ast::Node::NIndex Parser::parseExpression(int min_precedence,
             (void)advance();
             const Node::NIndex rhs = parseExpression(1, allow_struct_init);
             Node::Data data{};
-            data.node_and_node.lhs = lhs;
-            data.node_and_node.rhs = rhs;
+            data.binary.lhs = lhs;
+            data.binary.rhs = rhs;
             lhs = makeNode(Node::Tag::Assign, op, data, m_ast.firstToken(lhs),
                            m_ast.lastToken(rhs));
             continue;
@@ -1518,8 +1545,8 @@ ast::Node::NIndex Parser::parseExpression(int min_precedence,
         const Node::NIndex rhs = parseExpression(next_min, allow_struct_init);
 
         Node::Data data{};
-        data.node_and_node.lhs = lhs;
-        data.node_and_node.rhs = rhs;
+        data.binary.lhs = lhs;
+        data.binary.rhs = rhs;
         lhs = makeNode(Node::Tag::Binary, op, data, m_ast.firstToken(lhs),
                        m_ast.lastToken(rhs));
     }
@@ -1535,7 +1562,7 @@ ast::Node::NIndex Parser::parseUnary(bool allow_struct_init) {
         const Node::NIndex operand = parseUnary(allow_struct_init);
 
         Node::Data data{};
-        data.lhs = operand;
+        data.pair.a = operand;
         return makeNode(Node::Tag::Unary, op, data,
                         static_cast<Node::TIndex>(start),
                         m_ast.lastToken(operand));
@@ -1553,8 +1580,7 @@ ast::Node::NIndex Parser::parsePostfix(ast::Node::NIndex base,
                 const ListRange args = parseArguments();
                 Node::Data data{};
                 data.call.callee = base;
-                data.call.args = args.at;
-                data.call.arg_count = args.count;
+                data.call.extra = args.at;
                 base =
                     makeNode(Node::Tag::Call, static_cast<Node::TIndex>(open),
                              data, m_ast.firstToken(base), previousIndex());
@@ -1572,8 +1598,8 @@ ast::Node::NIndex Parser::parsePostfix(ast::Node::NIndex base,
                     errorExpected(Tag::T_IDENT);
                 }
                 Node::Data data{};
-                data.field_access.base = base;
-                data.field_access.field = field;
+                data.pair.a = base;
+                data.pair.b = field;
                 base = makeNode(Node::Tag::FieldAccess, field, data,
                                 m_ast.firstToken(base), previousIndex());
                 break;
@@ -1584,8 +1610,8 @@ ast::Node::NIndex Parser::parsePostfix(ast::Node::NIndex base,
                 const Node::NIndex index = parseExpression();
                 (void)expect(Tag::T_RBRACKET);
                 Node::Data data{};
-                data.node_and_node.lhs = base;
-                data.node_and_node.rhs = index;
+                data.binary.lhs = base;
+                data.binary.rhs = index;
                 base = makeNode(Node::Tag::IndexExpr,
                                 static_cast<Node::TIndex>(open), data,
                                 m_ast.firstToken(base), previousIndex());
@@ -1596,7 +1622,7 @@ ast::Node::NIndex Parser::parsePostfix(ast::Node::NIndex base,
                 const Node::TIndex op = currentIndex();
                 (void)advance();
                 Node::Data data{};
-                data.lhs = base;
+                data.pair.a = base;
                 base = makeNode(Node::Tag::Unary, op, data,
                                 m_ast.firstToken(base), previousIndex());
                 break;
@@ -1747,9 +1773,8 @@ ast::Node::NIndex Parser::parseStructInit(ast::Node::NIndex type,
 
     const ListRange fields = commitList(field_list);
     Node::Data data{};
-    data.struct_init.type = type;
-    data.struct_init.fields = fields.at;
-    data.struct_init.field_count = fields.count / 2;
+    data.call.callee = type;
+    data.call.extra = fields.at;
 
     const Node::TIndex first = type != Node::NNull
                                    ? m_ast.firstToken(type)
@@ -1770,7 +1795,7 @@ ast::Node::NIndex Parser::parseParen() {
     }
 
     Node::Data data{};
-    data.lhs = inner;
+    data.pair.a = inner;
     return makeNode(Node::Tag::Paren, static_cast<Node::TIndex>(start), data,
                     static_cast<Node::TIndex>(start), previousIndex());
 }
@@ -1807,8 +1832,8 @@ ast::Node::NIndex Parser::parseArrayInit() {
 
     const ListRange elements = commitList(element_list);
     Node::Data data{};
-    data.extra_data.at = elements.at;
-    data.extra_data.count = elements.count;
+    data.list.start = elements.at;
+    data.list.len = elements.count;
     return makeNode(Node::Tag::ArrayInit, static_cast<Node::TIndex>(start),
                     data, static_cast<Node::TIndex>(start), previousIndex());
 }
@@ -1861,7 +1886,7 @@ ast::Node::NIndex Parser::parseType() {
         (void)advance();
         const Node::NIndex pointee = parseType();
         Node::Data data{};
-        data.lhs = pointee;
+        data.pair.a = pointee;
         type = makeNode(Node::Tag::TypePointer, op, data,
                         static_cast<Node::TIndex>(start),
                         m_ast.lastToken(pointee));
@@ -1874,8 +1899,8 @@ ast::Node::NIndex Parser::parseType() {
         (void)advance();
         if (match(Tag::T_RBRACKET)) {
             Node::Data data{};
-            data.node_and_node.lhs = Node::NNull;
-            data.node_and_node.rhs = Node::NNull;
+            data.binary.lhs = Node::NNull;
+            data.binary.rhs = Node::NNull;
             type = makeNode(Node::Tag::TypeArray, open, data, open,
                             previousIndex());
         } else {
@@ -1886,8 +1911,8 @@ ast::Node::NIndex Parser::parseType() {
             }
             (void)expect(Tag::T_RBRACKET);
             Node::Data data{};
-            data.node_and_node.lhs = element;
-            data.node_and_node.rhs = length;
+            data.binary.lhs = element;
+            data.binary.rhs = length;
             type = makeNode(Node::Tag::TypeArray, open, data, open,
                             previousIndex());
         }
@@ -1926,16 +1951,16 @@ ast::Node::NIndex Parser::parseType() {
             const Node::TIndex open = previousIndex();
             if (match(Tag::T_RBRACKET)) {
                 Node::Data data{};
-                data.node_and_node.lhs = type;
-                data.node_and_node.rhs = Node::NNull;
+                data.binary.lhs = type;
+                data.binary.rhs = Node::NNull;
                 type = makeNode(Node::Tag::TypeArray, open, data,
                                 m_ast.firstToken(type), previousIndex());
             } else {
                 const Node::NIndex length = parseExpression(1, true);
                 (void)expect(Tag::T_RBRACKET);
                 Node::Data data{};
-                data.node_and_node.lhs = type;
-                data.node_and_node.rhs = length;
+                data.binary.lhs = type;
+                data.binary.rhs = length;
                 type = makeNode(Node::Tag::TypeArray, open, data,
                                 m_ast.firstToken(type), previousIndex());
             }
@@ -1980,12 +2005,12 @@ ast::Node::NIndex Parser::parseTypeFn() {
 
     const std::uint32_t param_count =
         static_cast<std::uint32_t>(m_list_scratch.size() - param_list);
+    (void)param_count;
     appendListItem(return_type);
     const ListRange params = commitList(param_list);
     Node::Data data{};
-    data.fn_decl.params = params.at;
-    data.fn_decl.param_count = param_count;
-    data.fn_decl.body = Node::NNull;
+    data.pair.a = params.at;
+    data.pair.b = Node::NNull;
     return makeNode(Node::Tag::TypeFn, static_cast<Node::TIndex>(start), data,
                     static_cast<Node::TIndex>(start), previousIndex());
 }

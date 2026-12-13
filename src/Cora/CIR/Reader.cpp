@@ -1,328 +1,415 @@
 /**
  * @file Reader.cpp
- * @brief Implements owning and borrowed deserialization of CIR images.
+ * @brief Implements verification and decoding of CIR disk images.
  *
- * The owning path reads the fixed header and each section into a temporary
- * `CIR`, validates section counts and references, runs the verifier, and only
- * then replaces the caller's representation. The borrowed path validates the
- * image in place and decodes fields explicitly in little-endian order.
+ * Decoding is bounds-checked at every section. The digest is verified before
+ * any payload field is interpreted, so a damaged image is reported as a
+ * single `std::runtime_error` and never partially decoded.
  */
 
 #include <Cora/CIR/Reader.h>
-#include <Cora/CIR/Verifier.h>
+#include <Cora/Cache/Hash.h>
 
-#include <bit>
-#include <limits>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <istream>
+#include <iterator>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace cora::cir {
 namespace {
-#pragma pack(push, 1)
-/**
- * @brief Fixed-size serialized image header.
- *
- * Field values are host-order after reading because the owning reader
- * requires a little-endian host; the borrowed view decodes explicitly.
- */
-struct DiskHeader {
-    uint32_t magic = 0;                    ///< Format magic (`CIR2`).
-    uint16_t version = 0;                  ///< Format version.
-    uint16_t header_size = 0;              ///< Header size in bytes.
-    uint32_t instruction_count = 0;        ///< Number of instruction records.
-    uint32_t extra_count = 0;              ///< Number of extra payload words.
-    uint32_t string_bytes_count = 0;       ///< String-pool size in bytes.
-    uint32_t source_file_id = 0;           ///< Stable source-file identifier.
-    uint32_t source_file_name_offset = 0;  ///< Source path string offset.
-    uint64_t payload_size = 0;  ///< Total payload bytes after header.
-};
-#pragma pack(pop)
-static_assert(sizeof(DiskHeader) == 36);
+
+/// @brief Serialized image magic, bytes `CORA`.
+constexpr std::array<std::uint8_t, 4> c_magic = {'C', 'O', 'R', 'A'};
+/// @brief Supported serialization version.
+constexpr std::uint32_t c_version = 1;
+/// @brief Image kind for a chunked CIR module.
+constexpr std::uint32_t c_kind = 0;
+/// @brief Size of the fixed image header.
+constexpr std::size_t c_header_size = 52;
+/// @brief Encoded size of one declaration record.
+constexpr std::size_t c_decl_record_size = 4 + 4 + 1 + 1 + 2 + 32 + 32 + 4;
+/// @brief Encoded size of one chunk header.
+constexpr std::size_t c_chunk_header_size = 5 * sizeof(std::uint32_t);
 
 /**
- * @brief Reads exactly `size` bytes or throws.
- *
- * @param[in,out] input Stream positioned at the section to read.
- * @param[out] data Destination buffer; may be null when `size` is zero.
- * @param[in] size Number of bytes to read.
- * @throws std::length_error When `size` exceeds stream limits.
- * @throws std::runtime_error When the stream is truncated.
+ * @brief Bounds-checked little-endian reader over one image.
  */
-void read_bytes(std::istream& input, void* data, size_t size) {
-    if (size >
-        static_cast<size_t>(std::numeric_limits<std::streamsize>::max())) {
-        throw std::length_error("CIR section exceeds stream size limit");
-    }
-    if (size != 0) {
-        input.read(static_cast<char*>(data),
-                   static_cast<std::streamsize>(size));
-    }
-    if (!input) {
-        throw std::runtime_error("truncated CIR file");
-    }
-}
+class ByteReader {
+   public:
+    /**
+     * @brief Creates a reader over `[data, data + size)`.
+     *
+     * @param[in] data First byte.
+     * @param[in] size Number of bytes.
+     */
+    ByteReader(const std::byte* data, std::size_t size) noexcept
+        : data_(data), size_(size) {}
 
-/**
- * @brief Decodes a 32-bit little-endian word.
- *
- * @param[in] bytes Pointer to four encoded bytes.
- * @return Decoded host-order value.
- */
-[[nodiscard]] uint32_t read_u32(const std::byte* bytes) noexcept {
-    return std::to_integer<uint32_t>(bytes[0]) |
-           (std::to_integer<uint32_t>(bytes[1]) << 8) |
-           (std::to_integer<uint32_t>(bytes[2]) << 16) |
-           (std::to_integer<uint32_t>(bytes[3]) << 24);
-}
-
-/**
- * @brief Decodes a 64-bit little-endian word.
- *
- * @param[in] bytes Pointer to eight encoded bytes.
- * @return Decoded host-order value.
- */
-[[nodiscard]] uint64_t read_u64(const std::byte* bytes) noexcept {
-    uint64_t value = 0;
-    for (unsigned int index = 0; index < 8; ++index) {
-        value |= static_cast<uint64_t>(std::to_integer<uint8_t>(bytes[index]))
-                 << (index * 8);
-    }
-    return value;
-}
-
-/**
- * @brief Parses the optional typed-value and CFG metadata section.
- *
- * Validates the section magic/version, count consistency, type
- * references, and terminator encoding before installing the tables.
- *
- * @param[in,out] cir Representation receiving the metadata.
- * @param[in] bytes Section bytes, starting at the `TYPE` magic.
- * @throws std::runtime_error When the section is truncated, malformed,
- *         or contains out-of-range type references.
- */
-void read_type_section(CIR& cir, std::span<const std::byte> bytes) {
-    if (bytes.size() < 20) {
-        throw std::runtime_error("truncated CIR type section");
-    }
-    const uint32_t magic = read_u32(bytes.data());
-    const uint32_t version = read_u32(bytes.data() + 4);
-    if (magic != 0x45505954u || version != 1u) {
-        throw std::runtime_error("invalid CIR type section");
-    }
-    const uint32_t type_count = read_u32(bytes.data() + 8);
-    const uint32_t value_count = read_u32(bytes.data() + 12);
-    const uint32_t block_count = read_u32(bytes.data() + 16);
-    if (type_count == 0 || value_count != cir.instructions.size() ||
-        block_count != cir.instructions.size()) {
-        throw std::runtime_error("invalid CIR type-section counts");
+    /// @brief Returns the number of unread bytes.
+    [[nodiscard]] std::size_t remaining() const noexcept {
+        return size_ - position_;
     }
 
-    std::size_t position = 20;
-    auto require = [&](std::size_t count) {
-        if (count > bytes.size() - position) {
-            throw std::runtime_error("truncated CIR type section");
-        }
-    };
-    auto read_string = [&]() -> std::string {
-        require(4);
-        const uint32_t length = read_u32(bytes.data() + position);
-        position += 4;
-        require(length);
-        std::string value(
-            reinterpret_cast<const char*>(bytes.data() + position), length);
-        position += length;
+    /**
+     * @brief Reads one byte.
+     *
+     * @return Decoded byte.
+     * @throws std::runtime_error When the image is truncated.
+     */
+    std::uint8_t u8() {
+        require(1);
+        const auto value = std::to_integer<std::uint8_t>(data_[position_]);
+        ++position_;
         return value;
-    };
-
-    cir.type_table.clear();
-    cir.type_table.reserve(type_count);
-    for (uint32_t index = 0; index < type_count; ++index) {
-        require(32);
-        TypeInfo info;
-        info.kind =
-            static_cast<TypeKind>(std::to_integer<uint8_t>(bytes[position]));
-        const uint8_t flags = std::to_integer<uint8_t>(bytes[position + 1]);
-        info.is_signed = (flags & 1u) != 0;
-        info.bit_width = static_cast<uint16_t>(
-            std::to_integer<uint8_t>(bytes[position + 2]) |
-            (std::to_integer<uint8_t>(bytes[position + 3]) << 8));
-        info.element = read_u32(bytes.data() + position + 4);
-        info.length = read_u64(bytes.data() + position + 8);
-        info.result = read_u32(bytes.data() + position + 16);
-        const uint32_t param_count = read_u32(bytes.data() + position + 20);
-        const uint32_t field_count = read_u32(bytes.data() + position + 24);
-        const uint32_t display_length = read_u32(bytes.data() + position + 28);
-        position += 32;
-
-        require(static_cast<std::size_t>(param_count) * 4);
-        info.params.reserve(param_count);
-        for (uint32_t param = 0; param < param_count; ++param) {
-            info.params.push_back(read_u32(bytes.data() + position));
-            position += 4;
-        }
-
-        info.fields.reserve(field_count);
-        for (uint32_t field = 0; field < field_count; ++field) {
-            FieldInfo field_info;
-            field_info.name = read_string();
-            require(8);
-            field_info.type = read_u32(bytes.data() + position);
-            field_info.offset = read_u32(bytes.data() + position + 4);
-            position += 8;
-            info.fields.push_back(std::move(field_info));
-        }
-
-        require(display_length);
-        info.display.assign(
-            reinterpret_cast<const char*>(bytes.data() + position),
-            display_length);
-        position += display_length;
-        cir.type_table.push_back(std::move(info));
     }
 
-    if (cir.type_table.empty() || cir.type_table[0].kind != TypeKind::Invalid) {
-        throw std::runtime_error("invalid CIR type table");
-    }
-    for (const TypeInfo& info : cir.type_table) {
-        if (info.element >= type_count || info.result >= type_count) {
-            throw std::runtime_error("invalid CIR type reference");
+    /**
+     * @brief Reads one 32-bit little-endian word.
+     *
+     * @return Decoded value.
+     * @throws std::runtime_error When the image is truncated.
+     */
+    std::uint32_t u32() {
+        require(4);
+        std::uint32_t value = 0;
+        for (unsigned shift = 0; shift < 32; shift += 8) {
+            value |= static_cast<std::uint32_t>(
+                         std::to_integer<std::uint8_t>(data_[position_++]))
+                     << shift;
         }
-        for (uint32_t param : info.params) {
-            if (param >= type_count) {
-                throw std::runtime_error("invalid CIR type reference");
+        return value;
+    }
+
+    /**
+     * @brief Returns a view of the next `count` bytes without consuming them.
+     *
+     * @param[in] count Number of bytes.
+     * @return Borrowed view into the image.
+     * @throws std::runtime_error When fewer than `count` bytes remain.
+     */
+    [[nodiscard]] std::span<const std::byte> peek(std::size_t count) const {
+        require(count);
+        return std::span<const std::byte>{data_ + position_, count};
+    }
+
+    /**
+     * @brief Consumes the next `count` bytes.
+     *
+     * @param[in] count Number of bytes.
+     * @throws std::runtime_error When fewer than `count` bytes remain.
+     */
+    void skip(std::size_t count) {
+        require(count);
+        position_ += count;
+    }
+
+    /**
+     * @brief Encodes the next `count` bytes as a string.
+     *
+     * @param[in] count Number of bytes.
+     * @return Copied string.
+     * @throws std::runtime_error When the image is truncated.
+     */
+    std::string string(std::size_t count) {
+        const std::span<const std::byte> view = peek(count);
+        std::string text;
+        text.resize(count);
+        if (count != 0) {
+            std::memcpy(text.data(), view.data(), count);
+        }
+        skip(count);
+        return text;
+    }
+
+    /**
+     * @brief Copies the next `count` bytes into a byte vector.
+     *
+     * @param[in] count Number of bytes.
+     * @return Copied bytes.
+     * @throws std::runtime_error When the image is truncated.
+     */
+    std::vector<std::uint8_t> bytes(std::size_t count) {
+        const std::span<const std::byte> view = peek(count);
+        std::vector<std::uint8_t> out(count);
+        if (count != 0) {
+            std::memcpy(out.data(), view.data(), count);
+        }
+        skip(count);
+        return out;
+    }
+
+    /**
+     * @brief Ensures at least `count` bytes remain.
+     *
+     * @param[in] count Number of bytes required.
+     * @throws std::runtime_error When fewer bytes remain.
+     */
+    void require(std::size_t count) const {
+        if (count > remaining()) {
+            throw std::runtime_error("truncated CIR image");
+        }
+    }
+
+    /**
+     * @brief Ensures a section count can be allocated from the remaining
+     *        bytes.
+     *
+     * @param[in] count Number of entries.
+     * @param[in] entry_size Minimum encoded bytes per entry.
+     * @throws std::runtime_error When the count cannot fit.
+     */
+    void requireEntries(std::uint32_t count, std::size_t entry_size) const {
+        if (entry_size != 0 &&
+            static_cast<std::uint64_t>(count) >
+                static_cast<std::uint64_t>(remaining()) / entry_size) {
+            throw std::runtime_error("CIR section count exceeds image size");
+        }
+    }
+
+   private:
+    const std::byte* data_ = nullptr;  ///< Image bytes.
+    std::size_t size_ = 0;             ///< Total image size.
+    std::size_t position_ = 0;         ///< Read position.
+};
+
+/**
+ * @brief Decoded chunk header.
+ */
+struct ChunkHeader {
+    std::uint32_t decl_src_start = 0;
+    std::uint32_t n_op = 0;
+    std::uint32_t n_extra = 0;
+    std::uint32_t strings_bytes_len = 0;
+    std::uint32_t strings_lengths_len = 0;
+};
+
+/**
+ * @brief Decoded declaration record.
+ */
+struct DeclRecord {
+    std::uint32_t name_off = 0;
+    std::uint32_t name_len = 0;
+    DeclKind kind = DeclKind::Function;
+    bool is_export = false;
+    std::array<std::uint8_t, 32> sig_hash{};
+    std::array<std::uint8_t, 32> body_hash{};
+    std::uint32_t chunk_index = NO_DECL;
+};
+
+/**
+ * @brief Decodes one complete image.
+ *
+ * @param[in] image Image bytes including the 52-byte header.
+ * @return Decoded module.
+ * @throws std::runtime_error When the image is malformed or fails its digest.
+ */
+[[nodiscard]] Module decode(std::span<const std::byte> image) {
+    if (image.size() < c_header_size) {
+        throw std::runtime_error("truncated CIR header");
+    }
+
+    ByteReader header(image.data(), image.size());
+    for (const std::uint8_t expected : c_magic) {
+        if (header.u8() != expected) {
+            throw std::runtime_error("bad CIR magic");
+        }
+    }
+    const std::uint32_t version = header.u32();
+    const std::uint32_t kind = header.u32();
+    const std::uint32_t flags = header.u32();
+    const std::uint32_t payload_len = header.u32();
+    const std::span<const std::byte> stored_digest = header.peek(32);
+    header.skip(32);
+
+    if (version != c_version) {
+        throw std::runtime_error("unsupported CIR version");
+    }
+    if (kind != c_kind) {
+        throw std::runtime_error("unsupported CIR image kind");
+    }
+    if (flags != 0) {
+        throw std::runtime_error("unsupported CIR image flags");
+    }
+    if (payload_len != image.size() - c_header_size) {
+        throw std::runtime_error("CIR payload length mismatch");
+    }
+
+    const std::span<const std::byte> payload = image.subspan(c_header_size);
+    const cache::Hash digest = cache::hash_bytes(std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size()));
+    if (std::memcmp(digest.data(), stored_digest.data(), digest.size()) != 0) {
+        throw std::runtime_error("CIR digest mismatch");
+    }
+
+    ByteReader reader(payload.data(), payload.size());
+    Module module;
+
+    // line_starts
+    const std::uint32_t line_count = reader.u32();
+    reader.requireEntries(line_count, sizeof(std::uint32_t));
+    module.line_starts.resize(line_count);
+    for (std::uint32_t& start : module.line_starts) {
+        start = reader.u32();
+    }
+
+    // imports
+    const std::uint32_t import_count = reader.u32();
+    reader.requireEntries(import_count, sizeof(std::uint32_t));
+    module.imports.resize(import_count);
+    for (Import& import : module.imports) {
+        import.name = reader.string(reader.u32());
+    }
+
+    // decls
+    const std::uint32_t decl_count = reader.u32();
+    reader.requireEntries(decl_count, c_decl_record_size);
+    std::vector<DeclRecord> records(decl_count);
+    for (DeclRecord& record : records) {
+        record.name_off = reader.u32();
+        record.name_len = reader.u32();
+        const auto kind_byte = reader.u8();
+        if (kind_byte > static_cast<std::uint8_t>(DeclKind::Test)) {
+            throw std::runtime_error("invalid CIR declaration kind");
+        }
+        record.kind = static_cast<DeclKind>(kind_byte);
+        record.is_export = reader.u8() != 0;
+        reader.skip(2);  // reserved
+        const std::span<const std::byte> sig = reader.peek(32);
+        std::memcpy(record.sig_hash.data(), sig.data(), sig.size());
+        reader.skip(32);
+        const std::span<const std::byte> body = reader.peek(32);
+        std::memcpy(record.body_hash.data(), body.data(), body.size());
+        reader.skip(32);
+        record.chunk_index = reader.u32();
+    }
+    const std::uint32_t name_pool_len = reader.u32();
+    const std::span<const std::byte> name_pool = reader.peek(name_pool_len);
+    reader.skip(name_pool_len);
+    module.decls.resize(decl_count);
+    for (std::size_t index = 0; index < records.size(); ++index) {
+        const DeclRecord& record = records[index];
+        if (static_cast<std::uint64_t>(record.name_off) + record.name_len >
+            name_pool_len) {
+            throw std::runtime_error("CIR declaration name is out of bounds");
+        }
+        Decl& decl = module.decls[index];
+        decl.kind = record.kind;
+        decl.is_export = record.is_export;
+        decl.sig_hash = record.sig_hash;
+        decl.body_hash = record.body_hash;
+        decl.chunk_index = record.chunk_index;
+        decl.name.assign(
+            reinterpret_cast<const char*>(name_pool.data()) + record.name_off,
+            record.name_len);
+    }
+
+    // chunks
+    const std::uint32_t chunk_count = reader.u32();
+    reader.requireEntries(chunk_count, c_chunk_header_size);
+    std::vector<ChunkHeader> headers(chunk_count);
+    for (ChunkHeader& chunk : headers) {
+        chunk.decl_src_start = reader.u32();
+        chunk.n_op = reader.u32();
+        chunk.n_extra = reader.u32();
+        chunk.strings_bytes_len = reader.u32();
+        chunk.strings_lengths_len = reader.u32();
+    }
+    module.chunks.resize(chunk_count);
+    for (std::size_t index = 0; index < headers.size(); ++index) {
+        const ChunkHeader& header_value = headers[index];
+        Chunk& chunk = module.chunks[index];
+        chunk.decl_src_start = header_value.decl_src_start;
+
+        reader.requireEntries(header_value.n_op, 1);
+        chunk.op.reserve(header_value.n_op);
+        for (std::uint32_t item = 0; item < header_value.n_op; ++item) {
+            const auto byte = static_cast<Op>(reader.u8());
+            if (byte >= Op::Count) {
+                throw std::runtime_error("invalid CIR opcode");
             }
+            chunk.op.push_back(byte);
         }
-        for (const FieldInfo& field : info.fields) {
-            if (field.type >= type_count) {
-                throw std::runtime_error("invalid CIR type reference");
-            }
+
+        reader.requireEntries(header_value.n_op, 2 * sizeof(std::uint32_t));
+        chunk.data.reserve(header_value.n_op);
+        for (std::uint32_t item = 0; item < header_value.n_op; ++item) {
+            chunk.data.push_back(
+                InstData{.a = reader.u32(), .b = reader.u32()});
         }
+
+        reader.requireEntries(header_value.n_op, sizeof(std::uint32_t));
+        chunk.src.reserve(header_value.n_op);
+        for (std::uint32_t item = 0; item < header_value.n_op; ++item) {
+            chunk.src.push_back(reader.u32());
+        }
+
+        reader.requireEntries(header_value.n_extra, sizeof(std::uint32_t));
+        chunk.extra.reserve(header_value.n_extra);
+        for (std::uint32_t item = 0; item < header_value.n_extra; ++item) {
+            chunk.extra.push_back(reader.u32());
+        }
+
+        reader.requireEntries(header_value.strings_lengths_len,
+                              sizeof(std::uint32_t));
+        std::vector<std::uint32_t> lengths(header_value.strings_lengths_len);
+        for (std::uint32_t& length : lengths) {
+            length = reader.u32();
+        }
+        const std::vector<std::uint8_t> bytes =
+            reader.bytes(header_value.strings_bytes_len);
+        chunk.strings.loadFrom(bytes, lengths);
     }
 
-    cir.value_info.resize(value_count);
-    for (uint32_t index = 0; index < value_count; ++index) {
-        require(8);
-        ValueInfo info;
-        info.type = read_u32(bytes.data() + position);
-        const uint8_t flags = std::to_integer<uint8_t>(bytes[position + 4]);
-        info.is_place = (flags & 1u) != 0;
-        position += 8;
-        if (info.type >= type_count) {
-            throw std::runtime_error("invalid CIR value type");
-        }
-        cir.value_info[index] = info;
+    if (reader.remaining() != 0) {
+        throw std::runtime_error("trailing bytes in CIR image");
     }
-
-    cir.block_info.resize(block_count);
-    for (uint32_t index = 0; index < block_count; ++index) {
-        require(12);
-        BlockInfo info;
-        info.terminator = static_cast<TerminatorKind>(
-            std::to_integer<uint8_t>(bytes[position]));
-        const uint32_t argument_count = read_u32(bytes.data() + position + 4);
-        const uint32_t successor_count = read_u32(bytes.data() + position + 8);
-        position += 12;
-        require(static_cast<std::size_t>(argument_count) * 4 +
-                static_cast<std::size_t>(successor_count) * 4);
-        info.arguments.reserve(argument_count);
-        for (uint32_t argument = 0; argument < argument_count; ++argument) {
-            info.arguments.push_back(read_u32(bytes.data() + position));
-            position += 4;
-        }
-        info.successors.reserve(successor_count);
-        for (uint32_t successor = 0; successor < successor_count; ++successor) {
-            info.successors.push_back(read_u32(bytes.data() + position));
-            position += 4;
-        }
-        cir.block_info[index] = std::move(info);
-    }
-
-    if (position != bytes.size()) {
-        throw std::runtime_error("trailing bytes in CIR type section");
-    }
+    return module;
 }
+
+/**
+ * @brief Reads every remaining byte from `is`.
+ *
+ * @param[in,out] is Source stream.
+ * @return Image bytes.
+ */
+[[nodiscard]] std::vector<std::byte> read_all(std::istream& is) {
+    std::vector<std::byte> buffer;
+    std::array<char, 8192> chunk{};
+    while (is) {
+        is.read(chunk.data(), static_cast<std::streamsize>(sizeof(chunk)));
+        const std::streamsize got = is.gcount();
+        for (std::streamsize index = 0; index < got; ++index) {
+            buffer.push_back(static_cast<std::byte>(
+                static_cast<unsigned char>(chunk[index])));
+        }
+    }
+    if (!is.eof()) {
+        throw std::runtime_error("failed to read CIR image");
+    }
+    return buffer;
+}
+
 }  // namespace
 
-void Reader::read(CIR& cir, std::istream& is) {
-    if (std::endian::native != std::endian::little) {
-        throw std::runtime_error(
-            "CIR disk reading currently requires a little-endian host");
-    }
+void Reader::read(Module& module, const std::vector<std::byte>& buffer) {
+    Module decoded = decode(buffer);
+    module = std::move(decoded);
+}
 
-    DiskHeader header;
-    read_bytes(is, &header, sizeof(header));
-    if (header.magic != 0x32524943 || header.version != 2 ||
-        header.header_size != sizeof(DiskHeader)) {
-        throw std::runtime_error("invalid CIR file header");
-    }
-    const uint64_t base_payload =
-        static_cast<uint64_t>(header.instruction_count) * sizeof(PackedInst) +
-        static_cast<uint64_t>(header.extra_count) * sizeof(uint32_t) +
-        header.string_bytes_count +
-        static_cast<uint64_t>(header.instruction_count) *
-            sizeof(PackedLazySrcLoc);
-    if (header.payload_size < base_payload ||
-        header.payload_size > std::numeric_limits<size_t>::max() ||
-        header.payload_size >
-            static_cast<uint64_t>(
-                std::numeric_limits<std::streamsize>::max())) {
-        throw std::runtime_error("invalid CIR section sizes");
-    }
-    const uint64_t trailing_size = header.payload_size - base_payload;
-    const std::ios::iostate original_state = is.rdstate();
-    const std::streampos data_start = is.tellg();
-    if (data_start == std::streampos(-1)) {
-        is.clear(original_state);
-    } else {
-        is.seekg(0, std::ios::end);
-        if (is) {
-            const std::streampos file_end = is.tellg();
-            if (file_end == std::streampos(-1) || file_end < data_start) {
-                throw std::runtime_error("cannot determine CIR stream size");
-            }
-            const auto available = static_cast<uint64_t>(file_end - data_start);
-            is.seekg(data_start);
-            if (!is || available < header.payload_size) {
-                throw std::runtime_error("truncated CIR file");
-            }
-        } else {
-            is.clear(original_state);
-            is.seekg(data_start);
-            if (!is) {
-                throw std::runtime_error("cannot restore CIR stream position");
-            }
-        }
-    }
+void Reader::read(Module& module, std::istream& is) {
+    read(module, read_all(is));
+}
 
-    CIR loaded;
-    loaded.instructions.resize(header.instruction_count);
-    loaded.extra.resize(header.extra_count);
-    loaded.string_bytes.resize(header.string_bytes_count);
-    loaded.source_locations.resize(header.instruction_count);
-    loaded.source_file_id = header.source_file_id;
-    loaded.source_file_name_offset = header.source_file_name_offset;
-
-    read_bytes(is, loaded.instructions.data(),
-               loaded.instructions.size() * sizeof(PackedInst));
-    read_bytes(is, loaded.extra.data(), loaded.extra.size() * sizeof(uint32_t));
-    read_bytes(is, loaded.string_bytes.data(), loaded.string_bytes.size());
-    read_bytes(is, loaded.source_locations.data(),
-               loaded.source_locations.size() * sizeof(PackedLazySrcLoc));
-    if (trailing_size != 0) {
-        std::vector<std::byte> trailing(
-            static_cast<std::size_t>(trailing_size));
-        read_bytes(is, trailing.data(), trailing.size());
-        read_type_section(loaded, std::span<const std::byte>(trailing.data(),
-                                                             trailing.size()));
-    }
-
-    std::string verification_error;
-    if (!Verifier::verify(loaded, verification_error)) {
-        throw std::runtime_error("invalid CIR data: " + verification_error);
-    }
-    cir = std::move(loaded);
+Module Reader::read(std::istream& is) {
+    Module module;
+    read(module, is);
+    return module;
 }
 
 }  // namespace cora::cir

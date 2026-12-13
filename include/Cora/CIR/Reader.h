@@ -1,46 +1,55 @@
 /**
  * @file Reader.h
- * @brief Declares owning and borrowed deserialization for CIR disk images.
+ * @brief Declares deserialization of CIR disk images into a `Module`.
  */
 #ifndef CORA_CIR_READER_H
 #define CORA_CIR_READER_H
 
 #include <Cora/CIR/CIR.h>
 
+#include <cstddef>
 #include <istream>
+#include <vector>
 
 namespace cora::cir {
+
 /**
  * @brief Reads serialized CIR images produced by `Writer`.
  *
- * `read` copies every section into an owning `CIR`; `view` validates the
- * image and exposes it without copying. Both entry points reject
- * truncated, oversized, or structurally invalid images.
+ * Every entry point verifies the 52-byte header, the payload length, and the
+ * BLAKE3 digest before decoding. A malformed image leaves the destination
+ * module unchanged and throws `std::runtime_error`.
  */
 class Reader {
    public:
     /**
-     * @brief Reads a complete image from `is` into `cir`.
+     * @brief Reads one complete image from `is` into `module`.
      *
-     * On failure `cir` is left unchanged and an exception is thrown.
-     *
-     * @param[out] cir Destination representation; existing contents are
-     *        replaced on success.
-     * @param[in,out] is Stream positioned at the start of a CIR image.
-     * @throws std::runtime_error When the stream is truncated, malformed,
-     *         oversized, or fails verification.
+     * @param[out] module Destination module; replaced on success.
+     * @param[in,out] is Stream positioned at the start of an image.
+     * @throws std::runtime_error When the image is truncated, malformed, or
+     *         fails digest verification.
      */
-    static void read(CIR& cir, std::istream& is);
+    static void read(Module& module, std::istream& is);
+
     /**
-     * @brief Validates a serialized image and returns a borrowed view.
+     * @brief Decodes one complete image already held in `buffer`.
      *
-     * @param[in] bytes Complete serialized image; must outlive the view.
-     * @return Borrowed view, or `std::nullopt` when the image is invalid.
+     * @param[out] module Destination module; replaced on success.
+     * @param[in] buffer Image bytes, including the 52-byte header.
+     * @throws std::runtime_error When the image is malformed or fails digest
+     *         verification.
      */
-    static std::optional<CIRView> view(
-        std::span<const std::byte> bytes) noexcept {
-        return CIRView::open(bytes);
-    }
+    static void read(Module& module, const std::vector<std::byte>& buffer);
+
+    /**
+     * @brief Reads one complete image from `is`.
+     *
+     * @param[in,out] is Stream positioned at the start of an image.
+     * @return Decoded module.
+     * @throws std::runtime_error When the image is malformed.
+     */
+    [[nodiscard]] static Module read(std::istream& is);
 };
 
 }  // namespace cora::cir

@@ -1,28 +1,22 @@
 /**
  * @file Driver.cpp
- * @brief Implements option parsing, the JSON/text error printer, the
- *        single-file pipeline, and the scheduled multi-file parallel run.
+ * @brief Implements option parsing, the text/JSON error printer, the
+ *        single-buffer pipeline, and the sequential multi-file run.
  *
- * The parallel path delegates to `Compilation`, which resolves the import
- * closure and schedules parse/lower phases through `CompUnit`. Output ordering
- * is fixed by the root list so parallel execution does not reorder diagnostics
- * or CIR.
+ * Each input is parsed and lowered independently. Output ordering follows
+ * the input list; there is no scheduler or verifier in this front-end demo.
  */
 
 #include <Cora/AST/AST.h>
-#include <Cora/CIR/Lowering.h>
+#include <Cora/AstGen/AstGen.h>
+#include <Cora/CIR/CIR.h>
 #include <Cora/CIR/Printer.h>
-#include <Cora/CIR/Verifier.h>
-#include <Cora/Driver/CompUnit.h>
-#include <Cora/Driver/Compilation.h>
 #include <Cora/Driver/Driver.h>
-#include <Cora/Lexer/Lexer.h>
 #include <Cora/Parser/Parser.h>
 
 #include <cstdint>
 #include <fstream>
 #include <iterator>
-#include <mutex>
 #include <ostream>
 #include <sstream>
 #include <string>
@@ -58,9 +52,6 @@ enum class MatchResult : std::uint8_t {
  * @brief Matches `name` / `short_name` with a following or inline value.
  *
  * Supports `--name value`, `--name=value`, `-n value`, and `-nVALUE`.
- * On `Matched`, `value` references either `argv` storage or the inline
- * suffix of the current argument; `index` advances past a consumed
- * following argument.
  *
  * @param[in] argc Argument count.
  * @param[in] argv Argument vector.
@@ -101,8 +92,7 @@ enum class MatchResult : std::uint8_t {
  *
  * @param[in] text Decimal digits.
  * @param[out] value Parsed value on success.
- * @return False for empty input, non-digits, overflow, or values above
- *         4096.
+ * @return False for empty input, non-digits, or overflow above 4096.
  */
 [[nodiscard]] bool parse_size(std::string_view text,
                               std::size_t& value) noexcept {
@@ -186,144 +176,63 @@ void emit_error(std::ostream& err, const DriverOptions& options,
 }
 
 /**
- * @brief Parses and lowers one file without scheduling.
+ * @brief Reads an entire file into memory.
+ *
+ * @param[in] path Source path.
+ * @param[out] source Receives the file contents.
+ * @return True on success.
+ */
+[[nodiscard]] bool read_file(const std::string& path, std::string& source) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        return false;
+    }
+    source.assign(std::istreambuf_iterator<char>(input),
+                  std::istreambuf_iterator<char>());
+    return !input.bad();
+}
+
+/**
+ * @brief Parses and lowers one file, appending diagnostics on failure.
  *
  * @param[in] path Source path.
  * @param[in,out] out Stream receiving the CIR dump.
  * @param[in,out] err Stream receiving read/parse errors.
- * @return Process exit code.
+ * @param[in] check_only True to print only an `ok` line.
+ * @param[in] options Formatting options.
+ * @return Process exit code for this file.
  */
-int run_single_file(const std::string& path, std::ostream& out,
-                    std::ostream& err) {
-    std::ifstream input(path, std::ios::binary);
-    if (!input) {
-        err << "cannot open source file: " << path << '\n';
-        return 1;
-    }
-    const std::string source{std::istreambuf_iterator<char>(input),
-                             std::istreambuf_iterator<char>()};
-    if (input.bad()) {
-        err << "failed to read source file: " << path << '\n';
+int run_file(const std::string& path, std::ostream& out, std::ostream& err,
+             bool check_only, const DriverOptions& options) {
+    std::string source;
+    if (!read_file(path, source)) {
+        emit_error(err, options, path, "cannot read source file");
         return 1;
     }
 
     ast::AST ast;
-    cir::CIR cir;
+    cir::Module module;
     std::string error;
-    if (!Driver::lower_source(source, ast, cir, error, path)) {
-        err << error;
-        if (error.empty() || error.back() != '\n') {
-            err << '\n';
-        }
+    if (!Driver::lower_source(source, ast, module, error, path)) {
+        emit_error(err, options, path, error);
         return 1;
     }
-    out << "; Lowered " << path << " to " << cir.size()
-        << " CIR instructions.\n";
-    cir::Printer::print(cir, out);
+
+    if (check_only) {
+        out << path << ": ok\n";
+        return 0;
+    }
+
+    std::size_t instructions = 0;
+    for (const cir::Chunk& chunk : module.chunks) {
+        instructions += chunk.op.size();
+    }
+    out << "; Lowered " << path << " to " << instructions
+        << " CIR instructions in " << module.chunks.size() << " chunks.\n";
+    cir::Printer::print(module, out);
     return 0;
 }
 
-/**
- * @brief Runs the front-end through `Compilation` over all inputs.
- *
- * `Compilation` resolves the import closure, orders files
- * dependency-first, and schedules parse/lower phases. Output ordering
- * is fixed by the root list.
- *
- * @param[in] options Parsed CLI configuration.
- * @param[in,out] out Normal-output stream.
- * @param[in,out] err Diagnostic stream.
- * @return Process exit code.
- */
-int run_parallel(const DriverOptions& options, std::ostream& out,
-                 std::ostream& err) {
-    Compilation::Options compile_options;
-    compile_options.jobs = options.jobs;
-    compile_options.parallel = options.jobs != 1;
-    compile_options.color = options.color != ColorMode::Never;
-    compile_options.warnings_as_errors = options.warnings_as_errors;
-    Compilation compilation(compile_options);
-
-    std::vector<core::FileID> roots;
-    roots.reserve(options.inputs.size());
-    bool load_failed = false;
-    for (const std::string& path : options.inputs) {
-        const core::FileID id = compilation.add_input(path);
-        if (id == core::INVALID_FILE_ID) {
-            emit_error(err, options, path, "cannot open source file");
-            load_failed = true;
-            continue;
-        }
-        roots.push_back(id);
-    }
-    if (load_failed) {
-        return 1;
-    }
-
-    std::string compile_error;
-    if (!compilation.compile(compile_error)) {
-        bool reported = false;
-        for (const core::FileID id : compilation.unit().files()) {
-            const CompUnit::File* state = compilation.unit().get(id);
-            if (state == nullptr) {
-                continue;
-            }
-            std::string message;
-            {
-                std::lock_guard<std::mutex> lock(state->mutex);
-                if (state->status == CompUnitStatus::Failed) {
-                    message = state->error;
-                }
-            }
-            if (message.empty()) {
-                continue;
-            }
-            reported = true;
-            emit_error(err, options, state->path, message);
-        }
-        if (!reported && !compile_error.empty()) {
-            emit_error(err, options, {}, compile_error);
-        }
-        return 1;
-    }
-
-    std::ostringstream output;
-    if (options.check) {
-        for (const core::FileID id : roots) {
-            const CompUnit::File* state = compilation.unit().get(id);
-            if (state != nullptr && state->status == CompUnitStatus::Verified) {
-                output << state->path << ": ok\n";
-            }
-        }
-    } else if (options.emit_cir) {
-        for (const core::FileID id : roots) {
-            const CompUnit::File* state = compilation.unit().get(id);
-            if (state == nullptr || !state->has_cir()) {
-                continue;
-            }
-            output << "; Lowered " << state->path << " to " << state->cir.size()
-                   << " CIR instructions.\n";
-            cir::Printer::print(state->cir, output);
-        }
-    }
-
-    if (!options.output.empty() && options.output != "-") {
-        std::ofstream file(options.output, std::ios::binary);
-        if (!file) {
-            emit_error(err, options, options.output, "cannot open output file");
-            return 1;
-        }
-        file << output.str();
-        if (!file) {
-            emit_error(err, options, options.output,
-                       "failed to write output file");
-            return 1;
-        }
-    } else {
-        out << output.str();
-    }
-    return 0;
-}
 }  // namespace
 
 bool parse_driver_options(int argc, char** argv, DriverOptions& options,
@@ -454,11 +363,11 @@ std::string driver_usage() {
            "options:\n"
            "  -h, --help                     show this help message\n"
            "      --version                  print the compiler version\n"
-           "  -j, --jobs <n>                 parallel compilation jobs "
-           "(0 = auto)\n"
+           "  -j, --jobs <n>                 job count (accepted; runs "
+           "sequentially)\n"
            "      --emit-cir                 print lowered CIR (default)\n"
-           "      --check                    parse, lower, and verify without "
-           "printing CIR\n"
+           "      --check                    parse and lower without printing "
+           "CIR\n"
            "  -o, --output <file>            write CIR output to <file> "
            "('-' = stdout)\n"
            "      --Werror                   treat warnings as errors\n"
@@ -468,38 +377,32 @@ std::string driver_usage() {
 
 std::string driver_version() { return "cora 0.1.0"; }
 
-bool Driver::lower_source(std::string_view source, ast::AST& ast, cir::CIR& cir,
-                          std::string& error, std::string_view source_name) {
+bool Driver::lower_source(std::string_view source, ast::AST& ast,
+                          cir::Module& module, std::string& error,
+                          std::string_view source_name) {
     error.clear();
     ast.clear();
-    ast.source.assign(source);
-    ast.tokens = lexer::Lexer(ast.source).lex();
-    parser::Parser parser(ast);
+
+    parser::Parser parser(source);
     (void)parser.parse();
+    ast = std::move(parser.ast());
 
     if (ast.hasErrors()) {
         std::ostringstream message;
+        if (!source_name.empty()) {
+            message << source_name << ": ";
+        }
+        message << ast.errors.size() << " parse error(s)\n";
         for (const ast::ParseError& parse_error : ast.errors) {
-            message << parse_error.message << " at byte "
-                    << parse_error.span.start_offset << '\n';
+            message << "byte " << parse_error.span.start_offset << ": "
+                    << parse_error.message << '\n';
         }
         error = message.str();
         return false;
     }
 
-    try {
-        cir::Lowerer(ast, cir).lower();
-        if (!source_name.empty()) {
-            cir.set_source_file(1, source_name);
-        }
-    } catch (const cir::LoweringError& lowering_error) {
-        error = lowering_error.what();
-        return false;
-    }
-
-    if (!cir::Verifier::verify(cir, error)) {
-        return false;
-    }
+    AstGen generator(ast, module);
+    generator.generate();
     return true;
 }
 
@@ -526,13 +429,30 @@ int Driver::run(int argc, char** argv, std::ostream& out,
         return 2;
     }
 
-    // Keep the original single-file presentation (and its exact output)
-    // for the common case.
-    if (options.inputs.size() == 1 && options.output.empty() &&
-        !options.check && options.emit_cir) {
-        return run_single_file(options.inputs.front(), out, err);
+    std::ostringstream output;
+    int status = 0;
+    for (const std::string& path : options.inputs) {
+        if (run_file(path, output, err, options.check, options) != 0) {
+            status = 1;
+        }
     }
-    return run_parallel(options, out, err);
+
+    if (!options.output.empty() && options.output != "-") {
+        std::ofstream file(options.output, std::ios::binary);
+        if (!file) {
+            emit_error(err, options, options.output, "cannot open output file");
+            return 1;
+        }
+        file << output.str();
+        if (!file) {
+            emit_error(err, options, options.output,
+                       "failed to write output file");
+            return 1;
+        }
+    } else {
+        out << output.str();
+    }
+    return status;
 }
 
 }  // namespace cora::driver

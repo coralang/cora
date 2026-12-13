@@ -4,9 +4,9 @@
  *        lowering, and the top-level `run` entry point.
  *
  * The driver is the user-facing shell around the front end. It parses argv,
- * loads each input, parses and lowers it, and prints either CIR or diagnostics.
- * `lower_source` is the reusable single-buffer pipeline used by tests and
- * embedders.
+ * loads each input, parses and lowers it, and prints either CIR or
+ * diagnostics. `lower_source` is the reusable single-buffer pipeline used by
+ * tests and embedders.
  */
 #ifndef CORA_DRIVER_DRIVER_H
 #define CORA_DRIVER_DRIVER_H
@@ -23,10 +23,10 @@ struct AST;  ///< Parsed syntax tree.
 }
 
 namespace cora::cir {
-class CIR;  ///< Lowered representation.
+struct Module;  ///< Lowered chunked representation.
 }
 
-/** @brief Command-line driver and parallel job scheduling. */
+/** @brief Command-line driver. */
 namespace cora::driver {
 /**
  * @brief When ANSI color is used in terminal output.
@@ -51,7 +51,7 @@ enum class DiagnosticFormat : std::uint8_t {
 struct DriverOptions {
     std::vector<std::string> inputs;    ///< Input source paths.
     std::string output;                 ///< Output path; empty means stdout.
-    std::size_t jobs = 0;               ///< 0 selects the hardware default.
+    std::size_t jobs = 0;               ///< Accepted for compatibility.
     bool emit_cir = true;               ///< Print lowered CIR.
     bool check = false;                 ///< Parse/lower without emitting.
     bool warnings_as_errors = false;    ///< Promote warnings to errors.
@@ -89,18 +89,18 @@ class Driver {
      * @brief Parses and lowers one in-memory source buffer.
      *
      * Lexes and parses `source` into `ast`, converts parse errors into
-     * text in `error`, then lowers to `cir` and verifies it.
+     * text in `error`, then lowers the tree into `module`.
      *
      * @param[in] source Source text.
      * @param[in,out] ast Tree that receives the parse result.
-     * @param[in,out] cir Representation that receives the lowered program.
+     * @param[in,out] module Representation that receives the lowered file.
      * @param[out] error First failure summary, or empty on success.
      * @param[in] source_name Display name for diagnostics; empty means
      *        a synthetic name.
-     * @return True when parsing, lowering, and verification all succeeded.
+     * @return True when parsing and lowering both succeeded.
      */
     [[nodiscard]] static bool lower_source(std::string_view source,
-                                           ast::AST& ast, cir::CIR& cir,
+                                           ast::AST& ast, cir::Module& module,
                                            std::string& error,
                                            std::string_view source_name = {});
 

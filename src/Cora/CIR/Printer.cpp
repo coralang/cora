@@ -1,248 +1,296 @@
 /**
  * @file Printer.cpp
- * @brief Implements the human-readable CIR text renderer.
- *
- * The printer decodes packed instruction payloads, resolves string-table
- * references, and emits one instruction per line. It is read-only and does not
- * require typed metadata, so it can dump both legacy and fully typed CIR.
+ * @brief Implements the human-readable CIR renderer.
  */
 
 #include <Cora/CIR/Printer.h>
+#include <Cora/CIR/Views.h>
 
-#include <cstring>
-#include <iomanip>
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <ostream>
+#include <string>
+#include <string_view>
 
 namespace cora::cir {
 namespace {
+
 /**
- * @brief Prints an instruction reference as `%N` or `void`.
+ * @brief Renders one instruction reference.
  *
- * @param[in,out] out Destination stream.
- * @param[in] index Instruction index, or `UINT32_MAX` for none.
+ * @param[in] ref Reference to render.
+ * @return `%n` for instructions, or a symbolic name for reserved values.
  */
-void print_ref(std::ostream& out, uint32_t index) {
-    if (index == UINT32_MAX) {
-        out << "void";
-    } else {
-        out << '%' << index;
+[[nodiscard]] std::string refName(Ref ref) {
+    switch (ref) {
+        case VOID_REF:
+            return "void";
+        case TRUE_REF:
+            return "true";
+        case FALSE_REF:
+            return "false";
+        case ZERO_REF:
+            return "0";
+        case ONE_REF:
+            return "1";
+        default:
+            return '%' + std::to_string(ref);
     }
 }
 
 /**
- * @brief Prints a quoted string from the CIR string pool.
+ * @brief Renders a string-pool slice as a quoted literal.
  *
- * @param[in,out] out Destination stream.
- * @param[in] cir Representation owning the string pool.
- * @param[in] offset Offset into the string pool.
+ * @param[in] chunk Chunk owning the pool.
+ * @param[in] offset String offset.
+ * @param[in] length String length.
+ * @return Quoted spelling, or `"<invalid>"`.
  */
-void print_string(std::ostream& out, const CIR& cir, uint32_t offset) {
-    out << std::quoted(cir.null_terminated_string(offset));
+[[nodiscard]] std::string quoted(const Chunk& chunk, StringRef offset,
+                                 std::uint32_t length) {
+    if (!chunk.strings.inBounds(offset, length)) {
+        return "\"<invalid>\"";
+    }
+    const std::string_view text = chunk.strings.at(offset);
+    if (text.size() != length) {
+        return "\"<invalid>\"";
+    }
+    return '"' + std::string(text) + '"';
 }
 
 /**
- * @brief Prints a comma-separated list of instruction references.
+ * @brief Renders an interned string by its pool offset.
  *
- * @param[in,out] out Destination stream.
- * @param[in] cir Representation owning the extra payload table.
- * @param[in] start First payload index.
- * @param[in] count Number of references to print.
+ * @param[in] chunk Chunk owning the pool.
+ * @param[in] offset String offset.
+ * @return Quoted spelling, or `"<invalid>"`.
  */
-void print_ref_list(std::ostream& out, const CIR& cir, uint32_t start,
-                    uint32_t count) {
-    for (uint32_t item = 0; item < count; ++item) {
-        if (item != 0) {
-            out << ", ";
+[[nodiscard]] std::string quotedRef(const Chunk& chunk, StringRef offset) {
+    const std::string_view text = chunk.strings.at(offset);
+    if (offset != NO_STRING && text.empty()) {
+        return "\"<invalid>\"";
+    }
+    return '"' + std::string(text) + '"';
+}
+
+/**
+ * @brief Renders a length-prefixed `extra` slice as a reference list.
+ *
+ * @param[in] chunk Chunk owning the words.
+ * @param[in] offset Offset of the length prefix.
+ * @return Bracket-delimited list such as `[%1, %2]`.
+ */
+[[nodiscard]] std::string refList(const Chunk& chunk, std::uint32_t offset) {
+    if (offset >= chunk.extra.size()) {
+        return "[]";
+    }
+    const std::size_t available = chunk.extra.size() - offset - 1;
+    const std::size_t count =
+        std::min<std::size_t>(chunk.extra[offset], available);
+    std::string out = "[";
+    for (std::size_t index = 0; index < count; ++index) {
+        const std::size_t position =
+            static_cast<std::size_t>(offset) + 1 + index;
+        if (index != 0) {
+            out += ", ";
         }
-        print_ref(out, cir.extra[start + item]);
+        out += refName(chunk.extra[position]);
     }
+    out += ']';
+    return out;
 }
+
+/**
+ * @brief Returns the 64-bit immediate of an `IntLiteral`.
+ *
+ * @param[in] data Instruction payload.
+ * @return Combined immediate value.
+ */
+[[nodiscard]] std::uint64_t literalValue(const InstData& data) noexcept {
+    return static_cast<std::uint64_t>(data.a) |
+           (static_cast<std::uint64_t>(data.b) << 32U);
+}
+
+/**
+ * @brief Renders one instruction.
+ *
+ * @param[in] chunk Chunk owning the instruction.
+ * @param[in] ref Instruction reference.
+ * @param[in,out] out Destination stream.
+ */
+void printInstruction(const Chunk& chunk, Ref ref, std::ostream& out) {
+    const Op op = chunk.op[ref];
+    const InstData& data = chunk.data[ref];
+    out << "  %" << ref << " = " << opName(op);
+
+    switch (op) {
+        case Op::IntLiteral:
+            out << ' ' << literalValue(data);
+            break;
+        case Op::FloatLiteral:
+        case Op::StringLiteral:
+        case Op::TypeName:
+            out << ' ' << quoted(chunk, data.a, data.b);
+            break;
+        case Op::BoolLiteral:
+            out << ' ' << refName(data.a);
+            break;
+        case Op::NullLiteral:
+            break;
+        case Op::Alloca: {
+            const AllocaView view = viewAlloca(chunk, ref);
+            out << " type=" << refName(view.type)
+                << " name=" << quotedRef(chunk, view.name);
+            break;
+        }
+        case Op::Load:
+        case Op::Not:
+        case Op::Neg:
+        case Op::Ret:
+        case Op::RunDefer:
+            out << ' ' << refName(data.a);
+            break;
+        case Op::Store:
+            out << ' ' << refName(data.a) << " <- " << refName(data.b);
+            break;
+        case Op::Call: {
+            const CallView view = viewCall(chunk, ref);
+            out << ' ' << refName(view.callee) << '(';
+            for (std::size_t index = 0; index < view.args.size(); ++index) {
+                if (index != 0) {
+                    out << ", ";
+                }
+                out << refName(view.args[index]);
+            }
+            out << ')';
+            break;
+        }
+        case Op::IntrinsicCall:
+            out << " #" << data.a << '(';
+            if (data.b < chunk.extra.size()) {
+                out << refList(chunk, data.b);
+            }
+            out << ')';
+            break;
+        case Op::Block:
+        case Op::Loop:
+            out << ' ' << refList(chunk, data.a);
+            break;
+        case Op::CondBr: {
+            const CondBrView view = viewCondBr(chunk, ref);
+            out << ' ' << refName(view.cond) << " ? "
+                << refName(view.then_block) << " : "
+                << refName(view.else_block);
+            break;
+        }
+        case Op::Br:
+            out << ' ' << refName(data.a);
+            break;
+        case Op::Break:
+        case Op::Continue:
+            break;
+        case Op::StructInit:
+            out << " type=" << refName(data.a) << " fields=" << data.b;
+            break;
+        case Op::FieldAccess:
+            out << ' ' << refName(data.a) << " . " << quotedRef(chunk, data.b);
+            break;
+        case Op::Index:
+            out << ' ' << refName(data.a) << '[' << refName(data.b) << ']';
+            break;
+        case Op::TupleInit:
+            out << " type=" << refName(data.a) << " values=" << data.b;
+            break;
+        case Op::PtrType:
+        case Op::RefType:
+            out << " of " << refName(data.a);
+            break;
+        case Op::ArrayType:
+            out << " [" << refName(data.a) << "; " << refName(data.b) << ']';
+            break;
+        case Op::FnType:
+            out << " ret=" << refName(data.a)
+                << " params=" << refList(chunk, data.b);
+            break;
+        case Op::Function: {
+            const FunctionView view = viewFunction(chunk, ref);
+            out << ' ' << quotedRef(chunk, view.name)
+                << " ret=" << refName(view.ret_type) << " params=";
+            const std::span<const Ref> params = viewFunctionParams(chunk, ref);
+            out << '[';
+            for (std::size_t index = 0; index < params.size(); ++index) {
+                if (index != 0) {
+                    out << ", ";
+                }
+                out << refName(params[index]);
+            }
+            out << "] body=" << refName(view.body);
+            break;
+        }
+        case Op::Param:
+            out << ' ' << quotedRef(chunk, data.a) << " : " << refName(data.b);
+            break;
+        case Op::DeclRef: {
+            const DeclRefView view = viewDeclRef(chunk, ref);
+            out << ' ' << quotedRef(chunk, view.name);
+            if (view.import_idx != NO_IMPORT) {
+                out << " import=" << view.import_idx;
+            }
+            break;
+        }
+        case Op::Invalid:
+        case Op::Add:
+        case Op::Sub:
+        case Op::Mul:
+        case Op::Div:
+        case Op::Mod:
+        case Op::And:
+        case Op::Or:
+        case Op::Xor:
+        case Op::Shl:
+        case Op::Shr:
+        case Op::Eq:
+        case Op::Ne:
+        case Op::Lt:
+        case Op::Le:
+        case Op::Gt:
+        case Op::Ge:
+            out << ' ' << refName(data.a) << ", " << refName(data.b);
+            break;
+        case Op::Count:
+            break;
+    }
+    out << "  ; src+" << chunk.src[ref] << '\n';
+}
+
 }  // namespace
 
-void Printer::print(const CIR& cir, std::ostream& out) {
-    out << "; CIR\n";
-    for (std::size_t index = 0; index < cir.size(); ++index) {
-        const InstRef ref = InstRef::make(static_cast<uint32_t>(index));
-        const Inst::Tag tag = cir.tag(ref);
-        const uint64_t data = cir.data_of(ref);
-        const uint32_t first = static_cast<uint32_t>(data);
-        const uint32_t second = static_cast<uint32_t>(data >> 32);
-
-        out << '%' << index << " = " << Inst::tag_name(tag);
-        switch (tag) {
-            case Inst::Tag::int_literal:
-                out << ' ' << static_cast<int64_t>(data);
-                break;
-            case Inst::Tag::float_literal: {
-                double value = 0;
-                std::memcpy(&value, &data, sizeof(value));
-                out << ' ' << value;
-                break;
-            }
-            case Inst::Tag::string_literal:
-                out << ' ';
-                print_string(out, cir, first);
-                break;
-            case Inst::Tag::bool_literal:
-                out << (data != 0 ? " true" : " false");
-                break;
-            case Inst::Tag::char_literal:
-                out << " U+" << std::hex << data << std::dec;
-                break;
-            case Inst::Tag::null_literal:
-                break;
-            case Inst::Tag::symbol:
-                out << " @";
-                print_string(out, cir, first);
-                break;
-            case Inst::Tag::symbol_ref:
-                out << " @";
-                print_string(out, cir, cir.extra[first]);
-                out << '#';
-                out << cir.extra[first + 1];
-                break;
-            case Inst::Tag::param:
-            case Inst::Tag::alloca:
-                out << ' ';
-                print_string(out, cir, cir.extra[first]);
-                out << ": ";
-                print_string(out, cir, cir.extra[first + 1]);
-                break;
-            case Inst::Tag::function:
-                out << " @";
-                print_string(out, cir, cir.extra[first]);
-                out << " -> ";
-                print_string(out, cir, cir.extra[first + 1]);
-                out << " params(";
-                print_ref_list(out, cir, first + 3, second);
-                out << ") body ";
-                print_ref(out, cir.extra[first + 2]);
-                break;
-            case Inst::Tag::add:
-            case Inst::Tag::sub:
-            case Inst::Tag::mul:
-            case Inst::Tag::div:
-            case Inst::Tag::mod:
-            case Inst::Tag::bit_and:
-            case Inst::Tag::bit_or:
-            case Inst::Tag::bit_xor:
-            case Inst::Tag::shl:
-            case Inst::Tag::shr:
-            case Inst::Tag::eq:
-            case Inst::Tag::neq:
-            case Inst::Tag::lt:
-            case Inst::Tag::lte:
-            case Inst::Tag::gt:
-            case Inst::Tag::gte:
-            case Inst::Tag::and_:
-            case Inst::Tag::or_:
-                out << ' ';
-                print_ref(out, first);
-                out << ", ";
-                print_ref(out, second);
-                break;
-            case Inst::Tag::neg:
-            case Inst::Tag::not_:
-            case Inst::Tag::bit_not:
-            case Inst::Tag::load:
-            case Inst::Tag::addr_of:
-            case Inst::Tag::deref:
-            case Inst::Tag::br:
-            case Inst::Tag::ret:
-                out << ' ';
-                print_ref(out, first);
-                break;
-            case Inst::Tag::store:
-                out << ' ';
-                print_ref(out, first);
-                out << ", ";
-                print_ref(out, second);
-                break;
-            case Inst::Tag::field_access:
-                out << ' ';
-                print_ref(out, first);
-                out << ", field#" << second;
-                break;
-            case Inst::Tag::index:
-                out << ' ';
-                print_ref(out, first);
-                out << ", ";
-                print_ref(out, second);
-                break;
-            case Inst::Tag::aggregate_init:
-                out << " [";
-                print_ref_list(out, cir, first, second);
-                out << ']';
-                break;
-            case Inst::Tag::call:
-                out << ' ';
-                print_ref(out, cir.extra[first]);
-                out << '(';
-                print_ref_list(out, cir, first + 1, second);
-                out << ')';
-                break;
-            case Inst::Tag::block:
-            case Inst::Tag::loop:
-                out << " [";
-                print_ref_list(out, cir, first, second);
-                out << ']';
-                break;
-            case Inst::Tag::condbr:
-                out << ' ';
-                print_ref(out, cir.extra[first]);
-                out << " ? ";
-                print_ref(out, cir.extra[first + 1]);
-                out << " : ";
-                print_ref(out, cir.extra[first + 2]);
-                break;
-            case Inst::Tag::len:
-                out << ' ';
-                print_ref(out, first);
-                break;
-            case Inst::Tag::cast:
-                out << ' ';
-                print_ref(out, cir.extra[first]);
-                out << " as ";
-                out << cir.type_display(cir.extra[first + 1]);
-                break;
-            case Inst::Tag::struct_type: {
-                const uint32_t field_count =
-                    first + 1 < cir.extra.size() ? cir.extra[first + 1] : 0;
-                out << " @";
-                print_string(out, cir, cir.extra[first]);
-                out << " {";
-                for (uint32_t field = 0; field < field_count; ++field) {
-                    if (field != 0) {
-                        out << ", ";
-                    }
-                    print_string(out, cir, cir.extra[first + 2 + field * 2]);
-                    out << ": ";
-                    print_string(out, cir, cir.extra[first + 3 + field * 2]);
-                }
-                out << '}';
-                break;
-            }
-            case Inst::Tag::invalid:
-                break;
-        }
-
-        if (const auto src = cir.get_src(static_cast<uint32_t>(index))) {
-            if (src->tag == LazySrcLoc::Tag::ByteAbs) {
-                out << " ; ";
-                if (!cir.source_file_name().empty()) {
-                    out << std::quoted(cir.source_file_name()) << ':';
-                }
-                out << "byte " << src->abs;
-            }
-        }
-        const ValueInfo info = cir.value_info_of(ref);
-        if (info.type != 0) {
-            out << " : " << cir.type_display(info.type);
-            if (info.is_place) {
-                out << " place";
-            }
+void Printer::print(const Module& module, std::ostream& out) {
+    out << "CIR line_starts=" << module.line_starts.size()
+        << " imports=" << module.imports.size()
+        << " decls=" << module.decls.size()
+        << " chunks=" << module.chunks.size() << '\n';
+    for (const Import& import : module.imports) {
+        out << "import " << import.name << '\n';
+    }
+    for (std::size_t index = 0; index < module.decls.size(); ++index) {
+        const Decl& decl = module.decls[index];
+        out << "decl [" << index << "] " << declKindName(decl.kind) << ' '
+            << (decl.is_export ? "pub " : "") << decl.name;
+        if (decl.chunk_index != NO_DECL) {
+            out << " chunk=" << decl.chunk_index;
         }
         out << '\n';
+    }
+    for (std::size_t index = 0; index < module.chunks.size(); ++index) {
+        const Chunk& chunk = module.chunks[index];
+        out << "chunk [" << index << "] decl_src_start=" << chunk.decl_src_start
+            << " ops=" << chunk.op.size() << " extra=" << chunk.extra.size()
+            << " strings=" << chunk.strings.size() << '\n';
+        for (Ref ref = 0; ref < chunk.op.size(); ++ref) {
+            printInstruction(chunk, ref, out);
+        }
     }
 }
 

@@ -1,211 +1,221 @@
 /**
  * @file Writer.cpp
- * @brief Implements CIR serialization into the versioned little-endian image.
+ * @brief Implements CIR `Module` serialization.
  *
- * The writer validates the representation before emitting anything, then
- * writes a fixed header followed by instruction records, extra payload words,
- * the string pool, per-instruction source records, and the typed/CFG metadata
- * section. Sizes are computed up front so the header payload length is exact.
+ * The payload is built first so its BLAKE3 digest can be sealed into the
+ * fixed 52-byte header. All fields are encoded explicitly in little-endian
+ * order, making images portable across hosts.
  */
 
-#include <Cora/CIR/Verifier.h>
 #include <Cora/CIR/Writer.h>
+#include <Cora/Cache/Hash.h>
 
-#include <bit>
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <ostream>
 #include <stdexcept>
+#include <string_view>
+#include <vector>
 
 namespace cora::cir {
 namespace {
-#pragma pack(push, 1)
+
+/// @brief Serialized image magic, bytes `CORA`.
+constexpr std::array<std::uint8_t, 4> c_magic = {'C', 'O', 'R', 'A'};
+/// @brief Current serialization version.
+constexpr std::uint32_t c_version = 1;
+/// @brief Image kind for a chunked CIR module.
+constexpr std::uint32_t c_kind = 0;
+/// @brief Reserved flags word.
+constexpr std::uint32_t c_flags = 0;
+/// @brief Size of the fixed image header.
+constexpr std::size_t c_header_size = 52;
 /**
- * @brief Fixed-size header written at the start of every image.
+ * @brief Appends one byte to a byte buffer.
+ *
+ * @param[in,out] out Destination buffer.
+ * @param[in] value Byte to append.
  */
-struct DiskHeader {
-    uint32_t magic = 0x32524943;           // CIR2 in little-endian byte order
-    uint16_t version = 2;                  ///< Current format version.
-    uint16_t header_size = 36;             ///< Header size in bytes.
-    uint32_t instruction_count = 0;        ///< Number of instruction records.
-    uint32_t extra_count = 0;              ///< Number of extra payload words.
-    uint32_t string_bytes_count = 0;       ///< String-pool size in bytes.
-    uint32_t source_file_id = 0;           ///< Stable source-file identifier.
-    uint32_t source_file_name_offset = 0;  ///< Source path string offset.
-    uint64_t payload_size = 0;  ///< Total payload bytes after header.
-};
-#pragma pack(pop)
-static_assert(sizeof(DiskHeader) == 36);
+void put_u8(std::vector<std::byte>& out, std::uint8_t value) {
+    out.push_back(static_cast<std::byte>(value));
+}
 
 /**
- * @brief Writes exactly `size` bytes or throws.
+ * @brief Appends a 32-bit little-endian word.
  *
- * @param[in,out] out Destination stream.
- * @param[in] data Source buffer; may be null when `size` is zero.
- * @param[in] size Number of bytes to write.
- * @throws std::length_error When `size` exceeds stream limits.
- * @throws std::runtime_error When the stream rejects the write.
+ * @param[in,out] out Destination buffer.
+ * @param[in] value Value to append.
  */
-void write_bytes(std::ostream& out, const void* data, size_t size) {
-    if (size >
-        static_cast<size_t>(std::numeric_limits<std::streamsize>::max())) {
-        throw std::length_error("CIR section exceeds stream size limit");
+void put_u32(std::vector<std::byte>& out, std::uint32_t value) {
+    for (unsigned shift = 0; shift < 32; shift += 8) {
+        put_u8(out, static_cast<std::uint8_t>((value >> shift) & 0xFFu));
     }
+}
+
+/**
+ * @brief Appends raw bytes.
+ *
+ * @param[in,out] out Destination buffer.
+ * @param[in] data First byte; may be null when `size` is zero.
+ * @param[in] size Number of bytes.
+ */
+void put_bytes(std::vector<std::byte>& out, const void* data,
+               std::size_t size) {
+    const auto* bytes = static_cast<const std::byte*>(data);
     if (size != 0) {
-        out.write(static_cast<const char*>(data),
-                  static_cast<std::streamsize>(size));
-    }
-    if (!out) {
-        throw std::runtime_error("failed to write CIR data");
+        out.insert(out.end(), bytes, bytes + size);
     }
 }
 
 /**
- * @brief Writes a 32-bit word in host (little-endian) order.
+ * @brief Encodes one declaration record.
  *
- * @param[in,out] out Destination stream.
- * @param[in] value Value to encode.
+ * @param[in,out] out Destination buffer.
+ * @param[in] decl Declaration to encode.
+ * @param[in] name_offset Offset of the declaration name in the name pool.
  */
-void write_u32(std::ostream& out, uint32_t value) {
-    write_bytes(out, &value, sizeof(value));
+void put_decl(std::vector<std::byte>& out, const Decl& decl,
+              std::uint32_t name_offset) {
+    const std::size_t name_len = decl.name.size();
+    if (name_len > UINT32_MAX) {
+        throw std::length_error("CIR declaration name is too long");
+    }
+    put_u32(out, name_offset);
+    put_u32(out, static_cast<std::uint32_t>(name_len));
+    put_u8(out, static_cast<std::uint8_t>(decl.kind));
+    put_u8(out, decl.is_export ? 1 : 0);
+    put_u8(out, 0);
+    put_u8(out, 0);
+    put_bytes(out, decl.sig_hash.data(), decl.sig_hash.size());
+    put_bytes(out, decl.body_hash.data(), decl.body_hash.size());
+    put_u32(out, decl.chunk_index);
 }
 
 /**
- * @brief Writes a 64-bit word in host (little-endian) order.
+ * @brief Encodes the header and payload into a complete image.
  *
- * @param[in,out] out Destination stream.
- * @param[in] value Value to encode.
+ * @param[in] module Module to encode.
+ * @return Complete image bytes.
  */
-void write_u64(std::ostream& out, uint64_t value) {
-    write_bytes(out, &value, sizeof(value));
+[[nodiscard]] std::vector<std::byte> encode(const Module& module) {
+    std::vector<std::byte> payload;
+
+    if (module.line_starts.size() > UINT32_MAX ||
+        module.imports.size() > UINT32_MAX ||
+        module.decls.size() > UINT32_MAX || module.chunks.size() > UINT32_MAX) {
+        throw std::length_error("CIR module has too many entries");
+    }
+
+    // line_starts
+    put_u32(payload, static_cast<std::uint32_t>(module.line_starts.size()));
+    for (const std::uint32_t start : module.line_starts) {
+        put_u32(payload, start);
+    }
+
+    // imports
+    put_u32(payload, static_cast<std::uint32_t>(module.imports.size()));
+    for (const Import& import : module.imports) {
+        if (import.name.size() > UINT32_MAX) {
+            throw std::length_error("CIR import name is too long");
+        }
+        put_u32(payload, static_cast<std::uint32_t>(import.name.size()));
+        put_bytes(payload, import.name.data(), import.name.size());
+    }
+
+    // decls: fixed records followed by the name pool.
+    std::vector<std::byte> names;
+    std::vector<std::byte> records;
+    for (const Decl& decl : module.decls) {
+        if (names.size() > UINT32_MAX) {
+            throw std::length_error("CIR declaration name pool is too large");
+        }
+        put_decl(records, decl, static_cast<std::uint32_t>(names.size()));
+        put_bytes(names, decl.name.data(), decl.name.size());
+    }
+    put_u32(payload, static_cast<std::uint32_t>(module.decls.size()));
+    payload.insert(payload.end(), records.begin(), records.end());
+    put_u32(payload, static_cast<std::uint32_t>(names.size()));
+    payload.insert(payload.end(), names.begin(), names.end());
+
+    // chunks: headers, then concatenated payloads.
+    put_u32(payload, static_cast<std::uint32_t>(module.chunks.size()));
+    for (const Chunk& chunk : module.chunks) {
+        if (chunk.data.size() != chunk.op.size() ||
+            chunk.src.size() != chunk.op.size()) {
+            throw std::length_error("CIR chunk columns are inconsistent");
+        }
+        if (chunk.op.size() > UINT32_MAX || chunk.extra.size() > UINT32_MAX ||
+            chunk.strings.bytes().size() > UINT32_MAX ||
+            chunk.strings.lengths().size() > UINT32_MAX) {
+            throw std::length_error("CIR chunk exceeds 32-bit limits");
+        }
+        put_u32(payload, chunk.decl_src_start);
+        put_u32(payload, static_cast<std::uint32_t>(chunk.op.size()));
+        put_u32(payload, static_cast<std::uint32_t>(chunk.extra.size()));
+        put_u32(payload,
+                static_cast<std::uint32_t>(chunk.strings.bytes().size()));
+        put_u32(payload,
+                static_cast<std::uint32_t>(chunk.strings.lengths().size()));
+    }
+    for (const Chunk& chunk : module.chunks) {
+        for (const Op op : chunk.op) {
+            put_u8(payload, static_cast<std::uint8_t>(op));
+        }
+        for (const InstData& data : chunk.data) {
+            put_u32(payload, data.a);
+            put_u32(payload, data.b);
+        }
+        for (const std::uint32_t src : chunk.src) {
+            put_u32(payload, src);
+        }
+        for (const std::uint32_t word : chunk.extra) {
+            put_u32(payload, word);
+        }
+        for (const std::uint32_t length : chunk.strings.lengths()) {
+            put_u32(payload, length);
+        }
+        put_bytes(payload, chunk.strings.bytes().data(),
+                  chunk.strings.bytes().size());
+    }
+
+    if (payload.size() > UINT32_MAX) {
+        throw std::length_error("CIR payload exceeds 4 GiB");
+    }
+
+    const cache::Hash digest = cache::hash_bytes(std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size()));
+
+    std::vector<std::byte> image;
+    image.reserve(c_header_size + payload.size());
+    put_bytes(image, c_magic.data(), c_magic.size());
+    put_u32(image, c_version);
+    put_u32(image, c_kind);
+    put_u32(image, c_flags);
+    put_u32(image, static_cast<std::uint32_t>(payload.size()));
+    put_bytes(image, digest.data(), digest.size());
+    image.insert(image.end(), payload.begin(), payload.end());
+    return image;
 }
 
-/**
- * @brief Computes the exact encoded size of the typed/CFG section.
- *
- * @param[in] cir Representation to measure.
- * @return Section size in bytes, including the 20-byte subsection header.
- */
-[[nodiscard]] uint64_t type_section_size(const CIR& cir) {
-    uint64_t size = 20;  // magic, version, type/value/block counts
-    for (const TypeInfo& info : cir.type_table) {
-        size += 32;
-        size += static_cast<uint64_t>(info.params.size()) * 4;
-        for (const FieldInfo& field : info.fields) {
-            size += 12 + field.name.size();
-        }
-        size += info.display.size();
-    }
-    size += static_cast<uint64_t>(cir.value_info.size()) * 8;
-    for (const BlockInfo& info : cir.block_info) {
-        size += 12;
-        size += static_cast<uint64_t>(info.arguments.size()) * 4;
-        size += static_cast<uint64_t>(info.successors.size()) * 4;
-    }
-    return size;
-}
-
-/**
- * @brief Writes the typed-value and CFG metadata section.
- *
- * The section starts with the `TYPE` magic, a version word, and the
- * type/value/block counts, followed by fixed-size type records, value
- * records, and block records with variable-length tails.
- *
- * @param[in,out] out Destination stream.
- * @param[in] cir Representation supplying the tables.
- */
-void write_type_section(std::ostream& out, const CIR& cir) {
-    write_u32(out, 0x45505954u);  // "TYPE"
-    write_u32(out, 1u);
-    write_u32(out, static_cast<uint32_t>(cir.type_table.size()));
-    write_u32(out, static_cast<uint32_t>(cir.value_info.size()));
-    write_u32(out, static_cast<uint32_t>(cir.block_info.size()));
-
-    for (const TypeInfo& info : cir.type_table) {
-        write_bytes(out, &info.kind, sizeof(info.kind));
-        const uint8_t flags = info.is_signed ? 1u : 0u;
-        write_bytes(out, &flags, sizeof(flags));
-        write_bytes(out, &info.bit_width, sizeof(info.bit_width));
-        write_u32(out, info.element);
-        write_u64(out, info.length);
-        write_u32(out, info.result);
-        write_u32(out, static_cast<uint32_t>(info.params.size()));
-        write_u32(out, static_cast<uint32_t>(info.fields.size()));
-        write_u32(out, static_cast<uint32_t>(info.display.size()));
-        for (uint32_t param : info.params) {
-            write_u32(out, param);
-        }
-        for (const FieldInfo& field : info.fields) {
-            write_u32(out, static_cast<uint32_t>(field.name.size()));
-            write_bytes(out, field.name.data(), field.name.size());
-            write_u32(out, field.type);
-            write_u32(out, field.offset);
-        }
-        write_bytes(out, info.display.data(), info.display.size());
-    }
-    for (const ValueInfo& info : cir.value_info) {
-        write_u32(out, info.type);
-        const uint8_t flags = info.is_place ? 1u : 0u;
-        write_bytes(out, &flags, sizeof(flags));
-        const uint8_t padding[3] = {0, 0, 0};
-        write_bytes(out, padding, sizeof(padding));
-    }
-    for (const BlockInfo& info : cir.block_info) {
-        const uint8_t terminator = static_cast<uint8_t>(info.terminator);
-        write_bytes(out, &terminator, sizeof(terminator));
-        const uint8_t padding[3] = {0, 0, 0};
-        write_bytes(out, padding, sizeof(padding));
-        write_u32(out, static_cast<uint32_t>(info.arguments.size()));
-        write_u32(out, static_cast<uint32_t>(info.successors.size()));
-        for (uint32_t argument : info.arguments) {
-            write_u32(out, argument);
-        }
-        for (uint32_t successor : info.successors) {
-            write_u32(out, successor);
-        }
-    }
-}
 }  // namespace
 
-void Writer::write(const CIR& cir, std::ostream& os) {
-    if (std::endian::native != std::endian::little) {
-        throw std::runtime_error(
-            "CIR disk writing currently requires a little-endian host");
-    }
-    if (!cir.invariants_hold() ||
-        cir.size() > std::numeric_limits<uint32_t>::max() ||
-        cir.extra.size() > std::numeric_limits<uint32_t>::max() ||
-        cir.string_bytes.size() > std::numeric_limits<uint32_t>::max()) {
-        throw std::runtime_error("cannot serialize invalid or oversized CIR");
-    }
-    std::string verification_error;
-    if (!Verifier::verify(cir, verification_error)) {
-        throw std::runtime_error("cannot serialize invalid CIR: " +
-                                 verification_error);
-    }
+void Writer::write(const Module& module, std::vector<std::byte>& buffer) {
+    buffer = encode(module);
+}
 
-    const uint64_t payload_size =
-        static_cast<uint64_t>(cir.instructions.size()) * sizeof(PackedInst) +
-        static_cast<uint64_t>(cir.extra.size()) * sizeof(uint32_t) +
-        cir.string_bytes.size() +
-        static_cast<uint64_t>(cir.source_locations.size()) *
-            sizeof(PackedLazySrcLoc) +
-        type_section_size(cir);
-    DiskHeader header;
-    header.instruction_count = static_cast<uint32_t>(cir.size());
-    header.extra_count = static_cast<uint32_t>(cir.extra.size());
-    header.string_bytes_count = static_cast<uint32_t>(cir.string_bytes.size());
-    header.source_file_id = cir.source_file_id;
-    header.source_file_name_offset = cir.source_file_name_offset;
-    header.payload_size = payload_size;
-
-    write_bytes(os, &header, sizeof(header));
-    write_bytes(os, cir.instructions.data(),
-                cir.instructions.size() * sizeof(PackedInst));
-    write_bytes(os, cir.extra.data(), cir.extra.size() * sizeof(uint32_t));
-    write_bytes(os, cir.string_bytes.data(), cir.string_bytes.size());
-    write_bytes(os, cir.source_locations.data(),
-                cir.source_locations.size() * sizeof(PackedLazySrcLoc));
-    write_type_section(os, cir);
+void Writer::write(const Module& module, std::ostream& os) {
+    const std::vector<std::byte> image = encode(module);
+    if (image.size() >
+        static_cast<std::size_t>(std::numeric_limits<std::streamsize>::max())) {
+        throw std::length_error("CIR image exceeds stream size limit");
+    }
+    os.write(reinterpret_cast<const char*>(image.data()),
+             static_cast<std::streamsize>(image.size()));
+    if (!os) {
+        throw std::runtime_error("failed to write CIR image");
+    }
 }
 
 }  // namespace cora::cir

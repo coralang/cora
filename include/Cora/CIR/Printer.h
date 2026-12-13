@@ -1,32 +1,32 @@
 /**
  * @file Printer.h
- * @brief Declares the human-readable CIR text printer.
+ * @brief Declares the human-readable CIR renderer.
  */
 #ifndef CORA_CIR_PRINTER_H
 #define CORA_CIR_PRINTER_H
 
 #include <Cora/CIR/CIR.h>
 
-#include <ostream>
+#include <iosfwd>
 
 namespace cora::cir {
 
 /**
- * @brief Renders CIR instructions and metadata as indented text.
+ * @brief Renders a chunked CIR module as indented text.
  *
- * The printer is stateless and never mutates the representation. Output
- * includes instruction indices, opcode names, decoded operands, resolved
- * source locations, and function/block nesting.
+ * The output is diagnostic rather than a stable exchange format: it lists
+ * declarations, chunk headers, and decoded instructions with their string
+ * operands. Use `Writer` for stable bytes.
  */
 class Printer {
    public:
     /**
-     * @brief Writes a textual dump of `cir` to `os`.
+     * @brief Prints `module` to `out`.
      *
-     * @param[in] cir Representation to render.
-     * @param[in,out] os Destination stream.
+     * @param[in] module Module to render.
+     * @param[in,out] out Destination stream.
      */
-    static void print(const CIR& cir, std::ostream& os);
+    static void print(const Module& module, std::ostream& out);
 };
 
 }  // namespace cora::cir

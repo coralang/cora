@@ -175,37 +175,26 @@ struct FloatLiteral {
 class Parser final {
    public:
     /**
-     * @brief Creates a parser bound to `ast`.
+     * @brief Creates a parser over `source`.
      *
-     * @param[in,out] ast Tree that receives nodes and diagnostics; its
-     *        token pool must already be populated.
+     * The source bytes are copied into the parser-owned tree and scanned by
+     * the lexer. Construction does not parse; `parse()` performs the pass.
+     *
+     * @param[in] source Source bytes.
      * @param[in] config Parser policy.
      */
-    explicit Parser(ast::AST& ast, Config config = {});
+    explicit Parser(std::string_view source, Config config = {});
 
     /**
-     * @brief Creates a parser over `stream` and an empty AST.
-     *
-     * @param[in] stream Token stream to parse.
-     * @param[in] config Parser policy.
-     */
-    explicit Parser(lexer::TokenStream& stream, Config config = {})
-        tokens(stream),
-        m_config(config), m_cursor(0) {};
-
-    explicit Parser(std::string_view source, Config config = {}) noexcept {}
-
-    /**
-     * @brief Parses the full token stream into `ast`.
+     * @brief Parses the full token stream.
      *
      * @return Const reference to the populated tree.
      */
     [[nodiscard]] const ast::AST& parse();
 
-    /// @brief Returns the destination tree.
+    /// @brief Returns the owned tree.
     [[nodiscard]] ast::AST& ast() noexcept { return m_ast; }
-
-    /// @brief Returns the destination tree.
+    /// @brief Returns the owned tree.
     [[nodiscard]] const ast::AST& ast() const noexcept { return m_ast; }
 
    private:
@@ -706,25 +695,13 @@ class Parser final {
     [[nodiscard]] static bool startsDeclaration(Token::Tag tag) noexcept;
 
    private:
-    ast::AST& m_ast;           ///< Destination tree, borrowed.
+    ast::AST m_ast;            ///< Parser-owned destination tree.
     Config m_config;           ///< Parser policy.
     std::size_t m_cursor = 0;  ///< Current token index.
     std::size_t m_limit = 0;   ///< Error limit threshold.
     bool m_emitting = true;    ///< False after the error limit is reached.
     std::vector<ast::Node::NIndex>
         m_list_scratch;  ///< Reusable stack for list construction.
-
-    const lexer::TokenStream& tokens;
-    TokenIndex cursor_ = 0;
-    std::vector<AstNode> nodes_;
-    std::vector<uint32_t> extra_data_;
-    std::vector<Diagnostic> diagnostics_;
-
-    // Cursor & Lookahead Helpers
-    TokenTag peek(uint32_t offset = 0) const noexcept;
-    TokenIndex advance() noexcept { return cursor_++; }
-    bool match(TokenTag expected) noexcept;
-    TokenIndex expect(TokenTag expected, const char* err_msg);
 };
 
 /**
