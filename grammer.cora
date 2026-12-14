@@ -1,0 +1,381 @@
+// ---------------------------------------------------------------------------
+// Comments
+// ---------------------------------------------------------------------------
+
+// Line Comment
+//! Line Doc Comment
+/** Block Comment **/
+/*! Block Doc Comment **/
+/** Nested /** Block Comment **/ **/
+/*! Nested Doc /** Block Comment **/ **/
+
+lucky_number := 7u32; // I'm feeling lucky today
+
+// I'm feeling lucky today
+const lucky_number := 7;
+
+// ---------------------------------------------------------------------------
+// Imports
+// ---------------------------------------------------------------------------
+import std::math;
+import std::io::{cout, cin};
+import ::vec; // import vec from the current module
+import vec; // import vec from the root module
+
+// ---------------------------------------------------------------------------
+// Variables
+// ---------------------------------------------------------------------------
+x: u32; // declaration of a variable x of type u32 
+x : u32 = 5; // declaration and initialization of a variable x of type u32 with value 5
+x = 10; // assignment of value 10 to variable x
+
+x := 10; // declaration and initialization of a variable x of type u32 with value 10
+x := 10u32; // declaration and initialization of a variable x of type u32 with value 10
+
+// ---------------------------------------------------------------------------
+// Constants (const)
+// ---------------------------------------------------------------------------
+const PI := 3.14159;
+const E := 2.71828;
+
+// ---------------------------------------------------------------------------
+// Type Aliases (using)
+// ---------------------------------------------------------------------------
+
+using MyInt = i32; // Type alias for i32
+using MyFloat = f64; // Type alias for f64
+using Color = (u32, u32, u32); // RGB color represented as a tuple of three u32 values
+using Point = struct {x: u32, y: u32}; // Type alias for a struct representing a point in 2D space
+using Color = enum {Red, Green, Blue}; // Type alias for an enum representing colors
+
+//---------------------------------------------------------------------------
+// primitive types
+//---------------------------------------------------------------------------
+
+x: u32; // unsigned 32-bit integer
+y: i32; // signed 32-bit integer
+z: f64; // 64-bit floating-point number
+w: bool; // boolean value (true or false)
+a: u8; // unsigned 8-bit integer
+
+x = 10u32; // assign unsigned integer value
+y = -5i32; // assign signed integer value
+z = 3.14f64; // assign floating-point value
+w = true; // assign boolean value
+a = 'A'u8; // assign unsigned 8-bit integer value
+
+// Character literals
+a := 'B'; // character literal
+c := 'z';
+z: char = 'ℤ'; // with explicit type annotation
+heart_eyed_cat := '😻';
+
+// ---------------------------------------------------------------------------
+// Compound Data Types
+// ---------------------------------------------------------------------------
+
+// tuple type
+tuple: (i32, f64, u8); // declaration of a tuple of 3 values (i32, f64, u8)
+tuple: (i32, f64, u8) = (500, 6.4, 1); // declaration and initialization of a tuple of 3 values (i32, f64, u8) with values (500, 6.4, 1)
+tuple := (500, 6.4, 1); // declaration and initialization of a tuple of 3 values (i32, f64, u8) with values (500, 6.4, 1)
+
+(x, y, z) := tuple; // destructuring assignment of tuple values to variables x, y, z
+(x: i32, y: f64, z: u8) = tuple; // destructuring assignment of tuple values to variables x, y, z
+five_hundred := x[0]; // access the first element of the tuple
+six_point_four : f64 = x[1]; // access the second element of the tuple
+
+// array type
+
+a: u32[3];   // declaration of an array of 3 u32
+arr : i32[5]; // declaration of an array of 5 i32
+arr : i32[5] = [1, 2, 3, 4, 5]; // declaration and initialization of an array of 5 i32 with values 1, 2, 3, 4, 5
+arr : i32[] = [1, 2, 3, 4, 5]; // declaration and initialization of an array of i32 with values 1, 2, 3, 4, 5
+a := [[1], [2], [3]]; // declaration and initialization of a 2D array of 3x1 u32 with values 1, 2, 3
+array : i32[5] = [1, 2, 3, 4, 5]; // declaration and initialization of an array of 5 i32 with values 1, 2, 3, 4, 5
+matrix : i32[5][2] = [[1, 2],  // declaration and initialization of a 2D array of 5x2 i32 with values [[1, 2], [3, 4], [5, 6], [7, 8], [9, 10]]
+                    [3, 4], 
+                    [5, 6], 
+                    [7, 8], 
+                    [9,10]];
+
+first : i32 = arr[0]; // access the first element of the array
+second : i32 = arr[1]; // access the second element of the array
+
+// slice type
+slice: &i32[:]; // declaration of a slice of i32
+slice: &i32[:] = arr[1:4]; // declaration and initialization of a slice of i32 with values 2, 3, 4
+slice := arr[1:4]; // declaration and initialization of a slice of i32 with values 2, 3, 4
+slice := arr[1:10]; // declaration and initialization of a slice of i32 with all values of the array
+slice := arr[1:]; // declaration and initialization of a slice of i32 with all values of the array
+slice := arr[:4]; // declaration and initialization of a slice of i32 with values 1, 2, 3, 4
+
+//---------------------------------------------------------------------------
+// Control Flow
+//---------------------------------------------------------------------------
+if (true) {
+    function_call(0);
+} else {
+    function_call(1);
+}
+
+if (x > 0) {
+    cout << "x is positive" << std::endl;
+} else if (x < 0) {
+    cout << "x is negative" << std::endl;
+} else {
+    cout << "x is zero" << std::endl;
+}
+
+// ---------------------------------------------------------------------------
+// Loops
+// ---------------------------------------------------------------------------
+
+for (i := 0; i < 5; i++) {
+    cout << "i = " << i << std::endl;
+}
+
+while (x < 5) {
+    cout << "x = " << x << std::endl;
+    x++;
+}
+
+for (item in arr) {
+    cout << "item = " << item << std::endl;
+}
+
+// ---------------------------------------------------------------------------
+// Enums (enum) 
+// ---------------------------------------------------------------------------
+
+enum Day; // forward declaration of Day enum.
+enum Direction: u8; // forward declaration of Direction enum.
+
+enum Day {
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday,
+    Sunday = Monday + 6,
+}
+
+// Color may be red (value 0), yellow (value 1), green (value 20), or blue (value 21)
+enum Color
+{
+    red,
+    yellow,
+    green = 20,
+    blue
+}
+
+// Enum with type
+enum Direction : u8 { 
+    NORTH, 
+    SOUTH = 's', 
+    EAST, 
+    WEST,
+}
+
+// Enum with default values
+enum Coin {
+    Penny = 1,
+    Nickel = 5 ,
+    Dime = 10,
+    Quarter = 25,
+    
+    func(self: *Coin) name() -> u32 {
+        match (self) {
+            Coin::Penny => 1,
+            Coin::Nickel => 5,
+            Coin::Dime => 10,
+            Coin::Quarter => 25,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unions (union)
+// ---------------------------------------------------------------------------
+
+union Pos; // forward declaration of Pos union.
+
+union String {
+    vec: std::vec<u8>,
+    str: std::string,
+}
+
+union Data {
+    name: u8[],
+    date: u8[],
+}
+
+union Pos {
+    struct {x: u32, y: u32},
+    struct {a: u32, b: u32},
+}
+
+// ---------------------------------------------------------------------------
+// Structures (struct)
+// ---------------------------------------------------------------------------
+
+struct Point; // forward declaration of Point struct.
+
+struct Point {
+    x: u32,
+    y: u32,
+}
+
+struct Token {
+    pub tag: Tag,
+    pub loc: Loc,
+
+    pub enum Tag {
+        string,
+        number,
+    }
+
+    pub struct Loc {
+        x: u32,
+        y: u32,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Generics 
+// ---------------------------------------------------------------------------
+
+// basic generic function
+func add<T>(a: T, b: T) -> T {
+    return a + b;
+}
+
+// generic function
+func largest<T>(list: &T[]) -> &T {
+    largest = &list[0];
+    for item in list {
+        if item > largest {
+            largest = item;
+        }
+    }
+    return largest;
+}
+
+func main() {
+    const number_list := [34, 50, 25, 100, 65];
+    const result = largest(&number_list);
+    println("The largest number is {result}");
+
+    const char_list := ['y', 'm', 'a', 'q'];
+    const result = largest(&char_list);
+    println("The largest char is {result}");
+}
+
+// generic struct
+struct Point<T, U> {
+    x: T,
+    y: U,
+}
+
+// generic struct, U has a default type
+struct Pair<T, U: u32> {
+    first: T,
+    second: U,
+
+    Pair(f: T, s: U) -> Pair<T, U> {
+        return {
+            first: f,
+            second: s,
+        }
+    }
+
+    const func getFirst() -> T {
+        return second;
+    }
+
+    const func print() -> void;
+}
+
+// Out-of-line member function definition
+const func Pair<T, U>::print() -> void {
+    print("{first} , {second}");
+}
+
+
+func main() {
+    const both_integer = Point { x: 5, y: 10 };
+    const both_float = Point { x: 1.0, y: 4.0 };
+    const integer_and_float = Point { x: 5, y: 4.0 };
+
+    const p1 = Point { x: 5, y: 10 };
+    const p2 = Point("Count", 10); // GSAD (Generic Struct Argument Deduction);
+}
+
+struct FixedBuffer<T, S: usize> {
+    data: T[S],
+
+    const func capacity() -> usize {
+        return S;
+    }
+}
+
+int main() {
+    const buf := FixedBuffer<u32, 64>; // '64' is baked into the type at compile time
+}
+
+// Generic Enum
+enum Result<T, E> {
+    Ok(T),
+    Err(E),
+}
+
+
+// ---------------------------------------------------------------------------
+// Closures 
+// ---------------------------------------------------------------------------
+
+const add = [](a: u32, b: u32) -> u32 {
+    return a + b;
+}
+
+const sum2and3 := add(2, 3);
+
+// ---------------------------------------------------------------------------
+// Statements, control flow, and jumps
+// ---------------------------------------------------------------------------
+
+pub func control_flow_demo(input: i32) -> i32 {
+    total := 0;
+
+    if (input < 0) {
+        total -= input;
+    } else if (input == 0) {
+        total = 1;
+    } else {
+        total = input;
+    }
+
+    i := 0;
+    while (i < 3) {
+        total += i;
+        i += 1;
+    }
+
+    for (j: i32 = 0; j < 2; j += 1) {
+        total += j;
+    }
+
+    const values := [10, 20, 30];
+    for (value in values) {
+        total += value;
+    }
+
+    if (total < 0) {
+        goto cleanup;
+    }
+
+    return total;
+
+cleanup:
+    return 0;
+}
