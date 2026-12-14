@@ -80,32 +80,68 @@
     F(T_ARROW, "->")      \
     F(T_FATARROW, "=>")
 
-/** @brief Keyword token tags with their source spellings. */
+/**
+ * @brief Keyword token tags with their source spellings.
+ *
+ * The set mirrors the strict, weak, and reserved keyword lists in
+ * `keywords.md`. Primitive names such as `bool`, `true`, `false`, and `null`
+ * are deliberately absent: they are ordinary identifiers (notable
+ * non-keywords) resolved later by the type and value layers.
+ */
 #define TOKENS_KEYWORDS       \
-    F(T_IMPORT, "import")     \
-    F(T_STRUCT, "struct")     \
-    F(T_ENUM, "enum")         \
-    F(T_TYPE, "type")         \
-    F(T_FN, "fn")             \
-    F(T_EXPORT, "export")     \
-    F(T_LET, "let")           \
-    F(T_VAR, "var")           \
-    F(T_EXTERN, "extern")     \
-    F(T_CONST, "const")       \
+    /* Strict keywords. */    \
     F(T_IF, "if")             \
-    F(T_ELSE, "else")         \
-    F(T_WHILE, "while")       \
+    F(T_PUB, "pub")           \
     F(T_FOR, "for")           \
-    F(T_IN, "in")             \
+    F(T_FUNC, "func")         \
+    F(T_ELSE, "else")         \
+    F(T_ENUM, "enum")         \
+    F(T_GOTO, "goto")         \
+    F(T_CONST, "const")       \
+    F(T_UNION, "union")       \
     F(T_MATCH, "match")       \
-    F(T_DEFER, "defer")       \
-    F(T_RETURN, "return")     \
+    F(T_WHILE, "while")       \
     F(T_BREAK, "break")       \
+    F(T_USING, "using")       \
+    F(T_STRUCT, "struct")     \
+    F(T_RETURN, "return")     \
+    F(T_UNSAFE, "unsafe")     \
+    F(T_IMPORT, "import")     \
+    F(T_STATIC, "static")     \
+    F(T_EXTERN, "extern")     \
     F(T_CONTINUE, "continue") \
-    F(T_TRUE, "true")         \
-    F(T_FALSE, "false")       \
-    F(T_NULLLIT, "null")      \
-    F(T_TBOOL, "bool")
+    /* Weak keywords. */      \
+    F(T_IN, "in")             \
+    F(T_KW_OR, "or")          \
+    F(T_KW_XOR, "xor")        \
+    F(T_KW_AND, "and")        \
+    F(T_KW_NOT, "not")        \
+    /* Reserved keywords. */  \
+    F(T_DO, "do")             \
+    F(T_ASM, "asm")           \
+    F(T_LET, "let")           \
+    F(T_MOD_KW, "mod")        \
+    F(T_TRY, "try")           \
+    F(T_DYN, "dyn")           \
+    F(T_SELF, "self")         \
+    F(T_AUTO, "auto")         \
+    F(T_CASE, "case")         \
+    F(T_TYPE, "type")         \
+    F(T_TEST, "test")         \
+    F(T_DEFER, "defer")       \
+    F(T_MACRO, "macro")       \
+    F(T_ASYNC, "async")       \
+    F(T_AWAIT, "await")       \
+    F(T_YIELD, "yield")       \
+    F(T_FINAL, "final")       \
+    F(T_CATCH, "catch")       \
+    F(T_SWITCH, "switch")     \
+    F(T_DELETE, "delete")     \
+    F(T_EXPORT, "export")     \
+    F(T_INLINE, "inline")     \
+    F(T_DEFAULT, "default")   \
+    F(T_COMPTIME, "comptime") \
+    F(T_THREADLOCAL, "threadlocal")
 
 /** @brief Error token tags produced for malformed source text. */
 #define ERROR_TOKENS                                                         \
@@ -251,9 +287,10 @@ struct Token final {
     /**
      * @brief Maps an identifier spelling to its keyword tag.
      *
-     * The lookup is allocation-free and accepts the language's keyword
-     * aliases (`func`, `pub`, `mut`, and `using`). Non-keyword spellings
-     * return `T_IDENT`.
+     * The lookup follows the three keyword categories in `keywords.md`:
+     * strict, weak, and reserved. Primitive names such as `bool`, `true`,
+     * `false`, and `null` are not keywords and return `T_IDENT`. Unknown
+     * spellings also return `T_IDENT`.
      *
      * @param[in] text Identifier spelling.
      * @return Keyword tag, or `T_IDENT`.

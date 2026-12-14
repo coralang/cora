@@ -42,11 +42,14 @@ using TokenTag = Token::Tag;
             return cir::Op::Mod;
         case TokenTag::T_BITAND:
         case TokenTag::T_ANDAND:
+        case TokenTag::T_KW_AND:
             return cir::Op::And;
         case TokenTag::T_BITOR:
         case TokenTag::T_OROR:
+        case TokenTag::T_KW_OR:
             return cir::Op::Or;
         case TokenTag::T_XOR:
+        case TokenTag::T_KW_XOR:
             return cir::Op::Xor;
         case TokenTag::T_SHL:
             return cir::Op::Shl;
@@ -267,7 +270,7 @@ bool AstGen::isExported(ast::NodeIndex node) const {
     if (first == ast::Node::TNull) {
         return false;
     }
-    return m_ast.tokenTag(first) == Token::Tag::T_EXPORT;
+    return m_ast.tokenTag(first) == Token::Tag::T_PUB;
 }
 
 void AstGen::addDecl(std::string_view name, ast::NodeIndex node,
@@ -291,10 +294,16 @@ void AstGen::lowerTopLevel(ast::NodeIndex node) {
                 m_ast.extraList(m_ast.data(node).list.start);
             if (!path.empty()) {
                 for (std::size_t index = 0; index < path.count; ++index) {
-                    if (index != 0) {
+                    const std::string_view piece = text(path[index]);
+                    if (m_ast.tokenTag(path[index]) ==
+                        Token::Tag::T_COLONCOLON) {
+                        // Leading current-module marker: `import ::vec;`.
+                        name += "::";
+                        continue;
+                    }
+                    if (!name.empty() && !name.ends_with("::")) {
                         name += "::";
                     }
-                    const std::string_view piece = text(path[index]);
                     if (m_ast.tokenTag(path[index]) == Token::Tag::T_STRLIT) {
                         name += stringContents(piece);
                     } else {
@@ -489,6 +498,7 @@ cir::Ref AstGen::lowerExpr(ast::NodeIndex node) {
             const cir::Ref operand = lowerExpr(m_ast.data(node).pair.a);
             switch (m_ast.tokenTag(m_ast.mainToken(node))) {
                 case TokenTag::T_NOT:
+                case TokenTag::T_KW_NOT:
                 case TokenTag::T_BITNOT:
                     return emit(cir::Op::Not, operand, 0, node);
                 case TokenTag::T_MINUS:
@@ -506,9 +516,12 @@ cir::Ref AstGen::lowerExpr(ast::NodeIndex node) {
         case NodeTag::Binary: {
             const TokenTag binary_token = m_ast.tokenTag(m_ast.mainToken(node));
             if (binary_token == TokenTag::T_ANDAND ||
-                binary_token == TokenTag::T_OROR) {
-                return lowerShortCircuit(node,
-                                         binary_token == TokenTag::T_ANDAND);
+                binary_token == TokenTag::T_OROR ||
+                binary_token == TokenTag::T_KW_AND ||
+                binary_token == TokenTag::T_KW_OR) {
+                return lowerShortCircuit(
+                    node, binary_token == TokenTag::T_ANDAND ||
+                              binary_token == TokenTag::T_KW_AND);
             }
             const cir::Ref lhs = lowerExpr(m_ast.data(node).binary.lhs);
             const cir::Ref rhs = lowerExpr(m_ast.data(node).binary.rhs);

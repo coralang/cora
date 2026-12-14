@@ -53,73 +53,74 @@ std::ostream& operator<<(std::ostream& os, const Token& token) noexcept {
 }
 
 Token::Tag Token::getKeyword(std::string_view text) noexcept {
-    switch (text.size()) {
-        case 2:
-            if (text == "fn")
-                return Tag::T_FN;
-            if (text == "if")
-                return Tag::T_IF;
-            if (text == "in")
-                return Tag::T_IN;
-            break;
-        case 3:
-            if (text == "let")
-                return Tag::T_LET;
-            if (text == "var" || text == "mut")
-                return Tag::T_VAR;
-            if (text == "pub")
-                return Tag::T_EXPORT;
-            if (text == "for")
-                return Tag::T_FOR;
-            break;
-        case 4:
-            if (text == "func")
-                return Tag::T_FN;
-            if (text == "type" || text == "using")
-                return Tag::T_TYPE;
-            if (text == "enum")
-                return Tag::T_ENUM;
-            if (text == "else")
-                return Tag::T_ELSE;
-            if (text == "true")
-                return Tag::T_TRUE;
-            if (text == "null")
-                return Tag::T_NULLLIT;
-            if (text == "bool")
-                return Tag::T_TBOOL;
-            break;
-        case 5:
-            if (text == "const")
-                return Tag::T_CONST;
-            if (text == "while")
-                return Tag::T_WHILE;
-            if (text == "match")
-                return Tag::T_MATCH;
-            if (text == "defer")
-                return Tag::T_DEFER;
-            if (text == "break")
-                return Tag::T_BREAK;
-            if (text == "false")
-                return Tag::T_FALSE;
-            break;
-        case 6:
-            if (text == "import")
-                return Tag::T_IMPORT;
-            if (text == "struct")
-                return Tag::T_STRUCT;
-            if (text == "export")
-                return Tag::T_EXPORT;
-            if (text == "extern")
-                return Tag::T_EXTERN;
-            if (text == "return")
-                return Tag::T_RETURN;
-            break;
-        case 8:
-            if (text == "continue")
-                return Tag::T_CONTINUE;
-            break;
-        default:
-            break;
+    struct Entry {
+        std::string_view spelling;
+        Tag tag;
+    };
+
+    // Strict keywords first, then weak and reserved. Keeping the whole
+    // language vocabulary in one table makes the categories from
+    // `keywords.md` easy to audit.
+    static constexpr Entry entries[] = {
+        // Strict keywords.
+        {"if", Tag::T_IF},
+        {"pub", Tag::T_PUB},
+        {"for", Tag::T_FOR},
+        {"func", Tag::T_FUNC},
+        {"else", Tag::T_ELSE},
+        {"enum", Tag::T_ENUM},
+        {"goto", Tag::T_GOTO},
+        {"const", Tag::T_CONST},
+        {"union", Tag::T_UNION},
+        {"match", Tag::T_MATCH},
+        {"while", Tag::T_WHILE},
+        {"break", Tag::T_BREAK},
+        {"using", Tag::T_USING},
+        {"struct", Tag::T_STRUCT},
+        {"return", Tag::T_RETURN},
+        {"unsafe", Tag::T_UNSAFE},
+        {"import", Tag::T_IMPORT},
+        {"static", Tag::T_STATIC},
+        {"extern", Tag::T_EXTERN},
+        {"continue", Tag::T_CONTINUE},
+        // Weak keywords.
+        {"in", Tag::T_IN},
+        {"or", Tag::T_KW_OR},
+        {"xor", Tag::T_KW_XOR},
+        {"and", Tag::T_KW_AND},
+        {"not", Tag::T_KW_NOT},
+        // Reserved keywords.
+        {"do", Tag::T_DO},
+        {"asm", Tag::T_ASM},
+        {"let", Tag::T_LET},
+        {"mod", Tag::T_MOD_KW},
+        {"try", Tag::T_TRY},
+        {"dyn", Tag::T_DYN},
+        {"self", Tag::T_SELF},
+        {"auto", Tag::T_AUTO},
+        {"case", Tag::T_CASE},
+        {"type", Tag::T_TYPE},
+        {"test", Tag::T_TEST},
+        {"defer", Tag::T_DEFER},
+        {"macro", Tag::T_MACRO},
+        {"async", Tag::T_ASYNC},
+        {"await", Tag::T_AWAIT},
+        {"yield", Tag::T_YIELD},
+        {"final", Tag::T_FINAL},
+        {"catch", Tag::T_CATCH},
+        {"switch", Tag::T_SWITCH},
+        {"delete", Tag::T_DELETE},
+        {"export", Tag::T_EXPORT},
+        {"inline", Tag::T_INLINE},
+        {"default", Tag::T_DEFAULT},
+        {"comptime", Tag::T_COMPTIME},
+        {"threadlocal", Tag::T_THREADLOCAL},
+    };
+
+    for (const Entry& entry : entries) {
+        if (entry.spelling == text) {
+            return entry.tag;
+        }
     }
     return Tag::T_IDENT;
 }

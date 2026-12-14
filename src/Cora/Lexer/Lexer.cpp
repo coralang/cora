@@ -523,9 +523,18 @@ Token Lexer::scanString(char quote, std::size_t start) noexcept {
             if (quote == '\'' && character_count > 1)
                 return makeToken(Token::Tag::T_ERR_MULTI_CHAR_IN_CHAR_LITERAL,
                                  start);
-            return makeToken(
-                quote == '"' ? Token::Tag::T_STRLIT : Token::Tag::T_CHARLIT,
-                start);
+            if (quote == '\'') {
+                // Character literals may carry a primitive type suffix such
+                // as `'A'u8`. The suffix stays in the token spelling; the
+                // parser and AST decoder interpret the scalar value.
+                while (m_pos < m_source.size() &&
+                       isIdentifierContinue(
+                           static_cast<unsigned char>(m_source[m_pos]))) {
+                    ++m_pos;
+                }
+                return makeToken(Token::Tag::T_CHARLIT, start);
+            }
+            return makeToken(Token::Tag::T_STRLIT, start);
         }
         if (c == '\n' || c == '\r') {
             return makeToken(quote == '"'

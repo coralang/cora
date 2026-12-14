@@ -401,6 +401,26 @@ class Parser final {
      */
     ast::Node::NIndex parseStructDecl(bool named);
     /**
+     * @brief Parses a union declaration or forward declaration.
+     *
+     * Unions share the `StructDecl` node tag because the AST has no distinct
+     * union node; their member layout is stored in the same field list.
+     *
+     * @param[in] named True when the declaration began with a name.
+     * @return Union declaration node.
+     */
+    ast::Node::NIndex parseUnionDecl(bool named);
+    /**
+     * @brief Parses an enum declaration or forward declaration.
+     *
+     * Enumerators and methods are stored as `FieldDecl` and `FnDecl` members
+     * of a `StructDecl` node, matching the AST's record-like shape.
+     *
+     * @param[in] named True when the declaration began with a name.
+     * @return Enum declaration node.
+     */
+    ast::Node::NIndex parseEnumDecl(bool named);
+    /**
      * @brief Parses a `type` alias declaration.
      *
      * @return Type declaration node.
@@ -498,6 +518,18 @@ class Parser final {
      */
     ast::Node::NIndex parseContinue();
     /**
+     * @brief Parses a `goto` statement.
+     *
+     * @return Expression-statement node holding the target label.
+     */
+    ast::Node::NIndex parseGoto();
+    /**
+     * @brief Parses a `label:` statement prefix.
+     *
+     * @return Expression-statement node holding the label name.
+     */
+    ast::Node::NIndex parseLabel();
+    /**
      * @brief Parses a `defer` statement.
      *
      * @return Defer node.
@@ -519,6 +551,29 @@ class Parser final {
      */
     ast::Node::NIndex parseFnRest(ast::Node::TIndex start_token,
                                   bool allow_name);
+    /**
+     * @brief Parses the parameter list, return type, and body of a function
+     *        whose name has already been consumed.
+     *
+     * Used by struct constructors (`Pair(f: T, s: U) -> Pair<T, U>`) and by
+     * return-type-first function declarations (`int main()`).
+     *
+     * @param[in] start_token Token index where the declaration begins.
+     * @param[in] name Already-consumed name token, or `TNull`.
+     * @return Function declaration node.
+     */
+    ast::Node::NIndex parseFnAfterName(ast::Node::TIndex start_token,
+                                       ast::Node::TIndex name);
+    /**
+     * @brief Parses a function return type and body, then commits the node.
+     *
+     * @param[in] start_token Token index where the declaration begins.
+     * @param[in] name Name token, or `TNull` for closures and methods.
+     * @param[in] param_list Scratch index where the parameter list began.
+     * @return Function declaration node.
+     */
+    ast::Node::NIndex finishFn(ast::Node::TIndex start_token,
+                               ast::Node::TIndex name, std::size_t param_list);
     /**
      * @brief Parses one function parameter.
      *
@@ -614,6 +669,22 @@ class Parser final {
      * @return Array-initializer node.
      */
     ast::Node::NIndex parseArrayInit();
+    /**
+     * @brief Parses a `match` expression.
+     *
+     * The arms are lowered into a `Block` node whose members are expression
+     * statements, which keeps the fixed AST vocabulary.
+     *
+     * @return Block node representing the match arms.
+     */
+    ast::Node::NIndex parseMatch();
+    /**
+     * @brief Parses a closure such as `[](a: u32) -> u32 { ... }`.
+     *
+     * @param[in] start_token Token index of the opening `[`.
+     * @return Anonymous function declaration node.
+     */
+    ast::Node::NIndex parseClosure(ast::Node::TIndex start_token);
     /**
      * @brief Parses a call argument list.
      *
