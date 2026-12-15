@@ -2,8 +2,16 @@ name: Lint
 
 on:
   push:
+    branches:
+      - '**'
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      checkout_ref:
+        description: Git ref to lint when called as a reusable workflow
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -15,31 +23,26 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.checkout_ref || github.ref }}
+          submodules: recursive
 
       - name: Install clang-format and clang-tidy
         run: |
           sudo apt-get update
           sudo apt-get install --yes clang clang-format clang-tidy ninja-build
 
-      - name: Check formatting
-        run: |
-          mapfile -t files < <(git ls-files '*.h' '*.hpp' '*.cpp' \
-            | grep -E '^(include|src|tools|tests|benchmarks)/')
-          clang-format --dry-run --Werror "${files[@]}"
-
       - name: Configure
         run: >-
           cmake -S . -B build -G Ninja
+          -DCMAKE_C_COMPILER=clang
           -DCMAKE_CXX_COMPILER=clang++
           -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-          -DBUILD_TESTING=OFF
+          -DBUILD_TESTING=ON
           -DCORA_BUILD_TOOLS=ON
 
-      - name: Check format target
+      - name: Check formatting
         run: cmake --build build --target format-check
 
       - name: Run clang-tidy
-        run: >-
-          run-clang-tidy -p build
-          -header-filter='^(src|include)/.*'
-          src tools
+        run: cmake --build build --target tidy

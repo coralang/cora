@@ -1,0 +1,772 @@
+(*
+   Cora language grammar
+   =====================
+   This file describes the syntax illustrated by grammer.cora, literals.md,
+   and keywords.md. It is an annotated EBNF grammar rather than a parser
+   implementation: name lookup, type checking, overload resolution, literal
+   range checking, and other semantic rules are intentionally left to later
+   compiler phases.
+   EBNF notation used here:
+     "text" or 'text'  a terminal token written literally in Cora
+     name               a non-terminal rule
+     A | B              an alternative
+     [ A ]              an optional item
+     { A }              zero or more repetitions
+     ( A )              grouping
+     ? description ?    a lexical character class or implementation-defined item
+   Whitespace and comments may occur between tokens and are consumed by the
+   lexer. The grammar therefore does not repeat trivia between every rule.
+   A semicolon terminates every production; comments use the EBNF comment
+   delimiters shown by the surrounding comment blocks.
+*)
+
+(* -------------------------------------------------------------------------
+   1. Translation units and trivia
+   ------------------------------------------------------------------------- *)
+
+source                = { top_level_item }, end_of_file ;
+
+(* A source file may contain declarations and, when script-style parsing is
+   enabled, statements at file scope. Documentation comments are trivia and
+   attach to the following declaration for tools such as cora doc. *)
+top_level_item        =
+    top_level_declaration_with_modifiers
+  | statement ;
+
+end_of_file           = ? end of input ? ;
+
+(* The lexer accepts ordinary whitespace, line comments, nested block comments,
+   and documentation variants. Documentation comments are retained as tokens
+   for tooling, but have no syntactic effect. *)
+trivia                =
+    whitespace
+  | line_comment
+  | block_comment
+  | documentation_comment ;
+
+whitespace            = ? Unicode whitespace character ? ;
+
+line_comment          = "//", { ? any character except CR or LF ? } ;
+
+block_comment         = "/*", { ? nested block-comment content ? }, "*/" ;
+
+documentation_comment =
+    "//!", { ? line-comment content ? }
+  | "/*!", { ? nested block-comment content ? }, "*/" ;
+
+(* -------------------------------------------------------------------------
+   2. Names and keywords
+   ------------------------------------------------------------------------- *)
+
+(* Identifiers are Unicode-aware. ASCII letters and _ may start a name;
+   digits may follow it. Non-ASCII Unicode identifier characters are accepted
+   by the lexer after UTF-8 validation. A keyword cannot be used as an
+   identifier unless a future language rule explicitly permits escaping it. *)
+identifier                     = identifier_start, { identifier_continue } ;
+
+identifier_start               = letter | "_" | non_ascii_identifier_character ;
+
+identifier_continue            = identifier_start | digit ;
+
+letter                         =
+    "A" | "B" | "C" | "D" | "E" | "F" | "G" | "H" | "I" | "J"
+  | "K" | "L" | "M" | "N" | "O" | "P" | "Q" | "R" | "S" | "T"
+  | "U" | "V" | "W" | "X" | "Y" | "Z"
+  | "a" | "b" | "c" | "d" | "e" | "f" | "g" | "h" | "i" | "j"
+  | "k" | "l" | "m" | "n" | "o" | "p" | "q" | "r" | "s" | "t"
+  | "u" | "v" | "w" | "x" | "y" | "z" ;
+
+non_ascii_identifier_character =
+    ? a valid non-ASCII Unicode identifier character ? ;
+
+digit                          =
+    "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
+
+(* Strict keywords are always lexed as keywords and introduce syntax. *)
+strict_keyword                 =
+    "if" | "pub" | "for" | "func" | "else" | "enum"
+  | "goto" | "const" | "union" | "while" | "switch"
+  | "break" | "using" | "struct" | "return" | "unsafe"
+  | "import" | "static" | "extern" | "continue" ;
+
+(* Weak keywords are also operators. Their symbolic spellings are listed in
+   the expression section below. *)
+weak_keyword                   = "in" | "or" | "xor" | "and" | "not" ;
+
+(* Reserved words cannot be used as identifiers even though the constructs
+   they will introduce are not part of this version of the grammar. Keeping
+   them here makes current source forward-compatible. *)
+reserved_keyword               =
+    "do" | "asm" | "let" | "mod" | "try" | "dyn"
+  | "self" | "auto" | "case" | "type" | "test" | "defer"
+  | "macro" | "async" | "await" | "yield" | "final"
+  | "catch" | "match" | "delete" | "export" | "inline"
+  | "default" | "comptime" | "threadlocal" ;
+
+(* `match` is intentionally reserved; `switch` owns selection syntax. *)
+
+(* The reference keyword table classifies let, self, and defer as reserved;
+   the current grammar still gives them explicit compatibility productions for
+   mutable bindings, method receivers, and deferred statements. *)
+
+(* Primitive names and primitive values are deliberately not strict keywords.
+   They are ordinary identifier tokens resolved by the type/value layer. *)
+primitive_name                 =
+    "bool" | "void" | "u7" | "u8" | "i8" | "u16" | "i16"
+  | "u21" | "u32" | "i32" | "u64" | "i64" | "f32" | "f64"
+  | "f80" | "f128" | "isize" | "usize" | "char" | "string"
+  | "str" ;
+
+primitive_value                = "true" | "false" | "null" | "nullptr" ;
+
+binding_name                   = identifier | "self" ;
+
+(* -------------------------------------------------------------------------
+   3. Imports and declarations
+   ------------------------------------------------------------------------- *)
+
+(* Imports accept a quoted module specification or a path written with ::.
+   The leading :: denotes the current module root. A final ::{...} picks
+   selected names from the preceding module. *)
+import_declaration                   = "import", import_target, [ ";" ] ;
+
+import_target                        =
+    string_literal
+  | [ "::" ], identifier, { "::", identifier },
+    [ "::", "{", identifier_list, "}" ]
+  | "<", import_token_sequence, ">" ;
+
+import_token_sequence                =
+    { ? tokens belonging to an import specification ? } ;
+
+identifier_list                      =
+    binding_name, { ",", binding_name }, [ "," ] ;
+
+(* pub controls visibility. extern and static are linkage/storage modifiers.
+   They may prefix declarations; const func is a const-qualified function
+   declaration. *)
+visibility_modifier                  = "pub" ;
+
+linkage_modifier                     = "extern" | "static" ;
+
+top_level_declaration                =
+    import_declaration
+  | type_alias_declaration
+  | struct_declaration
+  | union_declaration
+  | enum_declaration
+  | function_declaration
+  | binding_declaration
+  | typed_binding_declaration
+  | return_type_first_function
+  | expression_statement ;
+
+(* The modifier order is intentionally permissive: the parser accepts pub,
+   extern, or static before the declaration they modify. *)
+top_level_declaration_with_modifiers =
+    { visibility_modifier | linkage_modifier }, top_level_declaration ;
+
+(* using creates a type alias. The right side may be a normal type or an
+   inline struct, union, or enum definition. *)
+type_alias_declaration               =
+    "using", identifier, [ generic_parameters ], "=", alias_target, ";" ;
+
+alias_target                         =
+    type
+  | struct_declaration
+  | union_declaration
+  | enum_declaration ;
+
+(* Cora has three declaration forms for bindings:
+     const name : T = value;
+     name : T = value;
+     name := value;
+   let is reserved in the keyword table but is accepted by the current
+   parser as an explicit mutable-binding spelling. *)
+binding_declaration                  =
+    ( "const" | "let" ), binding_name, [ ":", type ],
+    [ binding_initializer ], ";"
+  | binding_name, ":=", expression, ";" ;
+
+typed_binding_declaration            =
+    binding_name, ":", type, [ binding_initializer ], ";" ;
+
+binding_initializer                  = ( "=" | ":=" ), expression ;
+
+(* -------------------------------------------------------------------------
+   4. Functions, parameters, and generics
+   ------------------------------------------------------------------------- *)
+
+function_declaration       =
+    [ "const" ], "func", function_signature, function_body ;
+
+(* Normal functions use func name<T>(...) -> Return. Methods may put an
+   explicit receiver list before the method name, as in
+   func(self: *Point) translate(dx: i32) -> void. ~Name is the destructor
+   spelling accepted by the parser. *)
+function_signature         =
+    [ "~" ], function_name_path, parameter_list, [ return_clause ]
+  | [ "~" ], receiver_parameter_list, function_name_path,
+    parameter_list, [ return_clause ] ;
+
+function_name              = identifier | "self" ;
+
+function_name_path         =
+    function_name, [ generic_parameters ],
+    { "::", function_name, [ generic_parameters ] } ;
+
+receiver_parameter_list    = parameter_list ;
+
+return_clause              = "->", type ;
+
+function_body              = block | ";" ;
+
+(* The reference examples also show C-style return-type-first declarations,
+   such as int main(). This compatibility form is kept separate from the
+   canonical func spelling. *)
+return_type_first_function =
+    type, identifier, [ generic_parameters ], parameter_list,
+    [ return_clause ], function_body ;
+
+parameter_list             =
+    "(", [ parameter, { ",", parameter }, [ "," ] ], ")" ;
+
+parameter                  =
+    [ "const" ], [ variadic_marker ],
+    ( binding_name, ":", type | type, [ binding_name ] ), [ "=", expression ] ;
+
+variadic_marker            = "..", [ "." ] ;
+
+generic_parameters         =
+    generic_open, generic_parameter, { ",", generic_parameter },
+    [ "," ], generic_close ;
+
+generic_parameter          = identifier, [ ":", type ], [ "=", type ] ;
+
+generic_arguments          =
+    generic_open, generic_argument, { ",", generic_argument },
+    [ "," ], generic_close ;
+
+(* A generic argument can be a type or a compile-time expression, for example
+   Point<u32, f64> or FixedBuffer<u32, 64>. *)
+generic_argument           = type | expression ;
+
+(* Each nested generic level consumes one logical `>` token. The source spelling
+   vector<Pos<T>> therefore closes Pos<T> and vector<...> in sequence; a lexer
+   that initially emits the shift token `>>` must split it in generic
+   context. *)
+
+(* -------------------------------------------------------------------------
+   5. Aggregate declarations
+   ------------------------------------------------------------------------- *)
+
+struct_declaration             =
+    "struct", [ identifier ], [ generic_parameters ],
+    ( ";" | "{", { aggregate_member }, "}", [ ";" ] ) ;
+
+union_declaration              =
+    "union", [ identifier ], [ generic_parameters ],
+    ( ";" | "{", { union_member }, "}", [ ";" ] ) ;
+
+aggregate_member               =
+    [ visibility_modifier ], [ "const" | "static" ],
+    (
+        field_declaration
+      | function_declaration
+      | constructor_declaration
+      | associated_binding_declaration
+      | struct_declaration
+      | union_declaration
+      | enum_declaration
+      | type_alias_declaration
+    ), [ member_end ] ;
+
+field_declaration              = identifier, ":", type, [ "=", expression ] ;
+
+associated_binding_declaration =
+    binding_name, [ ":", type ], [ binding_initializer ], ";" ;
+
+constructor_declaration        =
+    identifier, [ generic_parameters ], parameter_list,
+    [ return_clause ], function_body ;
+
+member_end                     = "," | ";" ;
+
+union_member                   =
+    [ visibility_modifier ], [ "const" | "static" ],
+    (
+        union_field_declaration
+      | function_declaration
+      | constructor_declaration
+      | associated_binding_declaration
+      | struct_declaration
+      | union_declaration
+      | enum_declaration
+      | type_alias_declaration
+    ), [ member_end ] ;
+
+union_field_declaration        =
+    identifier, [ ":", type ], [ "=", expression ] ;
+
+enum_declaration               =
+    "enum", [ identifier ], [ generic_parameters ], [ ":", type ],
+    ( ";" | "{", { enum_member }, "}", [ ";" ] ) ;
+
+enum_member                    =
+    [ visibility_modifier ], [ "const" | "static" ],
+    (
+        enum_variant
+      | function_declaration
+      | associated_binding_declaration
+    ), [ member_end ] ;
+
+(* Enum variants are tags only. They may have an explicit discriminator, but
+   they cannot carry tuple, struct-like, or other per-variant data. A tagged
+   alternative with a payload is declared as a union instead. *)
+enum_variant                   = identifier, [ "=", expression ] ;
+
+(* -------------------------------------------------------------------------
+   6. Statements and control flow
+   ------------------------------------------------------------------------- *)
+
+statement                              =
+    block
+  | if_statement
+  | switch_statement
+  | while_statement
+  | for_statement
+  | return_statement
+  | break_statement
+  | continue_statement
+  | goto_statement
+  | label_statement
+  | defer_statement
+  | unsafe_statement
+  | binding_declaration
+  | typed_binding_declaration
+  | function_declaration
+  | struct_declaration
+  | union_declaration
+  | enum_declaration
+  | type_alias_declaration
+  | expression_statement
+  | ";" ;
+
+block                                  = "{", { statement }, "}" ;
+
+body                                   = block | statement ;
+
+condition                              = "(", expression, ")" | expression ;
+
+if_statement                           =
+    "if", condition, body, [ "else", ( if_statement | body ) ] ;
+
+(* switch is a statement, not an expression. The subject must resolve to an
+   integral-like value, a union, or an enum. This is a semantic type-checking
+   constraint because a context-free grammar cannot resolve a declaration's
+   type. *)
+switch_statement                       =
+    "switch", "(", switch_subject, ")", "{", { switch_case }, "}" ;
+
+switch_subject                         = expression ;
+
+(* Cases use a pattern followed by =>. A union case may bind its payload with
+   a capture clause such as `Value::int => |n| { use(n); }`. Captures are
+   valid only for union variants with payloads; enum and integral cases omit
+   the capture clause. `_` is the catch-all pattern. *)
+switch_case                            =
+    switch_pattern, "=>", [ switch_capture_clause ], body, [ member_end ] ;
+
+switch_pattern                         =
+    "_" | integer_literal | character_literal | qualified_name ;
+
+switch_capture_clause                  =
+    "|", switch_capture, { ",", switch_capture }, [ "," ], "|" ;
+
+switch_capture                         =
+    [ "&" ], [ "const" ], binding_name ;
+
+while_statement                        = "while", condition, body ;
+
+(* Both C-style loops and range loops are supported. Range loops may omit
+   parentheses: for item in values { ... }. The colon form is accepted by
+   the parser as an additional range-loop spelling. *)
+for_statement                          =
+    "for", c_for_header, body
+  | "for", range_for_header, body ;
+
+c_for_header                           =
+    "(", [ for_initializer ], ";", [ expression ], ";",
+    [ expression ], ")" ;
+
+for_initializer                        =
+    binding_declaration_no_semicolon
+  | typed_binding_declaration_no_semicolon
+  | expression ;
+
+range_for_header                       =
+    [ "(" ], binding_name, ( "in" | ":" ), expression, [ ")" ] ;
+
+binding_declaration_no_semicolon       =
+    ( "const" | "let" ), binding_name, [ ":", type ],
+    [ binding_initializer ]
+  | binding_name, ":=", expression ;
+
+typed_binding_declaration_no_semicolon =
+    binding_name, ":", type, [ binding_initializer ] ;
+
+return_statement                       = "return", [ expression ], [ ";" ] ;
+
+break_statement                        = "break", [ ";" ] ;
+
+continue_statement                     = "continue", [ ";" ] ;
+
+goto_statement                         = "goto", binding_name, [ ";" ] ;
+
+label_statement                        = identifier, ":" ;
+
+defer_statement                        = "defer", statement ;
+
+unsafe_statement                       = "unsafe", body ;
+
+expression_statement                   = expression, [ ";" ] ;
+
+(* -------------------------------------------------------------------------
+   7. Expressions
+   -------------------------------------------------------------------------
+   The rules below encode the parser's precedence, from weakest to strongest:
+     assignment -> logical-or -> logical-and -> bitwise-or -> xor ->
+     bitwise-and -> equality -> relational -> shift -> additive ->
+     multiplicative -> unary -> postfix.
+   Assignment is right-associative. All other binary operators in these rules
+   are left-associative. *)
+
+expression                        = assignment_expression ;
+
+assignment_expression             =
+    logical_or_expression, [ assignment_operator, assignment_expression ] ;
+
+assignment_operator               =
+    "=" | ":=" | "+=" | "-=" | "*=" | "/=" | "%="
+  | "&=" | "|=" | "^=" | "<<=" | ">>=" | ".=" ;
+
+logical_or_expression             =
+    logical_and_expression, { ( "||" | "or" ), logical_and_expression } ;
+
+logical_and_expression            =
+    bitwise_or_expression, { ( "&&" | "and" ), bitwise_or_expression } ;
+
+bitwise_or_expression             =
+    bitwise_xor_expression, { "|", bitwise_xor_expression } ;
+
+bitwise_xor_expression            =
+    bitwise_and_expression, { ( "^" | "xor" ), bitwise_and_expression } ;
+
+bitwise_and_expression            =
+    equality_expression, { "&", equality_expression } ;
+
+equality_expression               =
+    relational_expression, { equality_operator, relational_expression } ;
+
+equality_operator                 = "==" | "!=" | ".==" | ".!=" ;
+
+relational_expression             =
+    shift_expression, { relational_operator, shift_expression } ;
+
+relational_operator               = "<" | ">" | "<=" | ">=" ;
+
+shift_expression                  =
+    additive_expression, { ( "<<" | ">>" ), additive_expression } ;
+
+additive_expression               =
+    multiplicative_expression, { ( "+" | "-" ), multiplicative_expression } ;
+
+multiplicative_expression         =
+    unary_expression, { ( "*" | "/" | "%" ), unary_expression } ;
+
+unary_expression                  =
+    unary_operator, unary_expression
+  | postfix_expression ;
+
+unary_operator                    = "+" | "-" | "!" | "not" | "~" | "&" | "*"
+               | "++" | "--" ;
+
+postfix_expression                = primary_expression, { postfix_suffix } ;
+
+postfix_suffix                    =
+    argument_list
+  | field_access
+  | index_suffix
+  | "++"
+  | "--"
+  | struct_initializer ;
+
+argument_list                     =
+    "(", [ expression, { ",", expression }, [ "," ] ], ")" ;
+
+(* `.` accesses a value field, `->` accesses a field through a pointer or
+   reference, and `::` selects a qualified member or type. *)
+field_access                      = field_access_operator, identifier ;
+
+field_access_operator             = "." | "->" | "::" ;
+
+index_suffix                      =
+    "[", expression, "]"
+  | "[", [ expression ], ":", [ expression ], "]" ;
+
+(* A struct initializer follows a type/name, or may be anonymous. Field
+   initializers permit both field: value and field = value; a bare field
+   uses the field name as shorthand. *)
+struct_initializer                =
+    "{", [ initializer_item, { member_end, initializer_item },
+            [ member_end ] ], "}" ;
+
+initializer_item                  = field_initializer | ".." ;
+
+field_initializer                 = identifier, [ ( ":" | "=" ), expression ] ;
+
+primary_expression                =
+    integer_literal
+  | floating_literal
+  | character_literal
+  | string_literal
+  | primitive_value
+  | qualified_name, [ generic_arguments ]
+  | parenthesized_or_tuple_expression
+  | array_literal
+  | compound_array_literal
+  | closure_expression
+  | function_expression
+  | unsafe_expression
+  | anonymous_struct_initializer ;
+
+parenthesized_or_tuple_expression =
+    "(", [ tuple_item, { ",", tuple_item }, [ "," ] ], ")" ;
+
+tuple_item                        = expression | binding_name, ":", type ;
+
+array_literal                     =
+    "[", [ expression, { ",", expression }, [ "," ] ], "]" ;
+
+(* The compound form mirrors examples such as [_]u32{1, 2, 3} and
+   [3]i32{1, 2, 3}. *)
+compound_array_literal            =
+    "[", ( "_" | integer_literal ), "]", type,
+    "{", [ expression, { ",", expression }, [ "," ] ], "}" ;
+
+anonymous_struct_initializer      = struct_initializer ;
+
+(* Closures may use the legacy [] spelling or the capture-list spelling used
+   by structures.cora: ||(x: T) -> U { ... } and |x, &y|() { ... }. *)
+closure_expression                =
+    "[", "]", parameter_list, [ return_clause ], block
+  | "||", parameter_list, [ return_clause ], block
+  | "|", [ closure_capture_list ], "|", parameter_list,
+    [ return_clause ], block ;
+
+closure_capture_list              =
+    closure_capture, { ",", closure_capture }, [ "," ] ;
+
+closure_capture                   =
+    [ "&" ], [ "const" ], binding_name ;
+
+function_expression               =
+    "func", [ generic_parameters ], parameter_list,
+    [ return_clause ], block ;
+
+unsafe_expression                 = "unsafe", body ;
+
+qualified_name                    = [ "::" ], identifier, { "::", identifier } ;
+
+(* -------------------------------------------------------------------------
+   8. Types
+   ------------------------------------------------------------------------- *)
+
+(* Types support pointer types such as *T, borrowed references such as &T,
+   postfix arrays and slices, angle-bracket containers, tuples, function types,
+   qualified names, generic arguments, and an optional type suffix. const may
+   qualify a type as well as a binding. *)
+type                   = { "const" }, type_prefix, { type_suffix } ;
+
+type_prefix            =
+    ( "*" | "&" ), type
+  | prefix_array_type
+  | array_type
+  | vector_type
+  | tuple_type
+  | function_type
+  | qualified_type_name ;
+
+qualified_type_name    = qualified_name, [ generic_arguments ] ;
+
+(* Generic arguments are recursive, so these productions accept both
+   array<Pos<T>, N> and vector<Pos<T>>. array and vector are ordinary names in
+   keywords.md; these rules document their standard type forms explicitly. *)
+array_type             =
+    "array", generic_open, type, ",", expression, generic_close ;
+
+vector_type            = "vector", generic_open, type, generic_close ;
+
+tuple_type             = "(", [ type, { ",", type }, [ "," ] ], ")" ;
+
+function_type          =
+    [ extern_function_prefix ], "func", "(",
+    [ type, { ",", type }, [ "," ] ], ")", [ return_clause ] ;
+
+extern_function_prefix = "extern", string_literal ;
+
+generic_open           = "<" ;
+
+generic_close          = ">" ;
+
+(* Prefix array syntax supports [T; N] and []T-style type forms. The
+   postfix forms cover the examples i32[5], i32[], and &i32[:]. *)
+prefix_array_type      =
+    "[", "]", [ "const" ], [ type ]
+  | "[", type, [ ";", expression ], "]" ;
+
+type_suffix            =
+    "[", "]"
+  | "[", ":", "]"
+  | "[", expression, "]"
+  | "?" ;
+
+(* -------------------------------------------------------------------------
+   9. Literals
+   ------------------------------------------------------------------------- *)
+
+(* Integer separators are permitted between digits. The lexer accepts the
+   prefixed binary/octal/hex forms and the reference examples also use a
+   leading-zero octal spelling. *)
+integer_literal       =
+    decimal_integer
+  | binary_integer
+  | octal_integer
+  | hexadecimal_integer ;
+
+decimal_integer       =
+    decimal_digit, { decimal_digit | "_" }, [ integer_suffix ] ;
+
+binary_integer        =
+    "0", ( "b" | "B" ), binary_digit, { binary_digit | "_" },
+    [ integer_suffix ] ;
+
+octal_integer         =
+    ( "0", ( "o" | "O" ), octal_digit, { octal_digit | "_" }
+    | "0", octal_digit, { octal_digit | "_" } ), [ integer_suffix ] ;
+
+hexadecimal_integer   =
+    "0", ( "x" | "X" ), hexadecimal_digit,
+    { hexadecimal_digit | "_" }, [ integer_suffix ] ;
+
+decimal_digit         = digit ;
+
+binary_digit          = "0" | "1" ;
+
+octal_digit           = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" ;
+
+hexadecimal_digit     = decimal_digit | "a" | "b" | "c" | "d" | "e" | "f"
+                  | "A" | "B" | "C" | "D" | "E" | "F" ;
+
+integer_suffix        = identifier ;
+
+(* Decimal floats may use a fractional part and/or decimal exponent. Hexadecimal
+   floating forms use a p/P exponent as shown in literals.md. These are the
+   only floating-point forms in the current grammar. Suffixes are open-ended
+   so aliases such as km can describe domain-specific units; the type layer
+   validates their meaning. *)
+floating_literal      =
+    decimal_float, [ float_suffix ]
+  | hexadecimal_float, [ float_suffix ] ;
+
+decimal_float         =
+    decimal_digit, { decimal_digit | "_" }, ".",
+    { decimal_digit | "_" }, [ decimal_exponent ]
+  | decimal_digit, { decimal_digit | "_" }, decimal_exponent
+  | ".", decimal_digit, { decimal_digit | "_" }, [ decimal_exponent ] ;
+
+hexadecimal_float     =
+    "0", ( "x" | "X" ), hexadecimal_digit,
+    { hexadecimal_digit | "_" },
+    [ ".", { hexadecimal_digit | "_" } ], hexadecimal_exponent ;
+
+decimal_exponent      =
+    ( "e" | "E" ), [ "+" | "-" ], decimal_digit,
+    { decimal_digit | "_" } ;
+
+hexadecimal_exponent  =
+    ( "p" | "P" ), [ "+" | "-" ], decimal_digit,
+    { decimal_digit | "_" } ;
+
+float_suffix          = identifier ;
+
+(* Character literals contain one character or one escape. The documented
+   forms support ordinary quotes, raw characters, Unicode/hex escapes, and a
+   width suffix such as u8 or u32. Prefixes such as u8'...' are also
+   accepted by the source examples. *)
+character_literal     =
+    [ character_prefix ], "'", character, "'", [ character_suffix ] ;
+
+character_prefix      = "r" | "R" | "u7" | "u8" | "u16" | "u21" | "u32" ;
+
+character_suffix      = "u7" | "u8" | "u16" | "u21" | "u32" | identifier ;
+
+character             =
+    ? any character other than unescaped quote, backslash, or control
+      character ?
+  | escape_sequence ;
+
+escape_sequence       =
+    "\\", ( "n" | "r" | "t" | "0" | "\\" | "'" | '"'
+            | "x", hexadecimal_digit, hexadecimal_digit
+            | "u", "{", hexadecimal_digit, { hexadecimal_digit }, "}" ) ;
+
+(* Strings support ordinary quoted strings, raw strings, byte/unicode prefixes,
+   and an optional domain suffix such as json, csv, s, or sv. Raw strings may
+   contain quotes and newlines until their closing delimiter. *)
+string_literal        = normal_string_literal | raw_string_literal ;
+
+normal_string_literal =
+    [ string_prefix ], '"', { string_character }, '"', [ string_suffix ] ;
+
+raw_string_literal    =
+    raw_string_prefix, '"', raw_string_content, '"', [ string_suffix ] ;
+
+string_prefix         = "u7" | "u8" | "u16" | "u21" | "u32" ;
+
+raw_string_prefix     = "r" | "R" | "u7R" | "u8R" | "u16R" | "u21R"
+                  | "u32R" ;
+
+string_character      =
+    ? any string character other than an unescaped quote, backslash,
+      or control character ?
+  | escape_sequence ;
+
+raw_string_content    =
+    ? raw-string content up to the corresponding closing delimiter ? ;
+
+string_suffix         = identifier ;
+
+(* The lexer rejects malformed UTF-8, unknown literal prefixes, invalid escape
+   sequences, and unterminated strings/comments before parsing begins. *)
+
+(* -------------------------------------------------------------------------
+   10. Lexical punctuation and operator inventory
+   ------------------------------------------------------------------------- *)
+
+(* The following rule is a complete inventory of punctuation/operator tokens
+   recognized by the lexer. Some punctuation is used structurally above;
+   listing it here makes additions such as .., ?, =>, and the dotted
+   comparison/assignment operators visible to grammar consumers. *)
+punctuation =
+    "(" | ")" | "[" | "]" | "{" | "}" | "," | ";" | ":"
+  | "?" | "::" | "." | ".." ;
+
+operator    =
+    ":=" | ".=" | ".==" | ".!=" | "+" | "-" | "*" | "/" | "%"
+  | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^="
+  | "++" | "--" | "=" | "==" | "!=" | "<" | ">" | "<=" | ">="
+  | "<<" | ">>" | "<<=" | ">>=" | "!" | "~" | "&" | "|" | "^"
+  | "&&" | "||" | "->" | "=>" ;
+
+(* End of Cora grammar. *)
