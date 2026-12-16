@@ -44,24 +44,27 @@ inline constexpr ValueId INVALID_VALUE_ID = 0;  ///< Sentinel for "no value".
  * @brief Structural classification of an interned type.
  */
 enum class TypeTag : std::uint8_t {
-    Invalid,   ///< No type / default-constructed key.
-    Error,     ///< Poison type produced after a semantic error.
-    Void,      ///< Unit type with no value.
-    Bool,      ///< Boolean.
-    Char,      ///< Unicode scalar character.
-    Int,       ///< Signed integer with `bit_width`.
-    UInt,      ///< Unsigned integer with `bit_width`.
-    Float,     ///< Floating-point with `bit_width`.
-    String,    ///< String value/slice.
-    Null,      ///< Null literal type.
-    Pointer,   ///< Pointer to `element`.
-    Array,     ///< Fixed array of `element` with `length`.
-    Slice,     ///< Slice of `element`.
-    Function,  ///< Function with `params` and `return_type`.
-    Struct,    ///< Named struct with `fields`.
-    Enum,      ///< Named enum type.
-    Generic,   ///< Unresolved generic parameter.
-    Unknown,   ///< Not yet inferred.
+    Invalid,        ///< No type / default-constructed key.
+    Error,          ///< Poison type produced after a semantic error.
+    Void,           ///< Unit type with no value.
+    Bool,           ///< Boolean.
+    Char,           ///< Unicode scalar character.
+    Int,            ///< Signed integer with `bit_width`.
+    UInt,           ///< Unsigned integer with `bit_width`.
+    Float,          ///< Floating-point with `bit_width`.
+    String,         ///< String value/slice.
+    Null,           ///< Null literal type.
+    Pointer,        ///< Pointer to `element`.
+    Array,          ///< Fixed array of `element` with `length`.
+    Slice,          ///< Slice of `element`.
+    Function,       ///< Function with `params` and `return_type`.
+    Struct,         ///< Named struct with `fields`.
+    Enum,           ///< Named enum type.
+    Generic,        ///< Unresolved generic parameter.
+    Unknown,        ///< Not yet inferred.
+    Reference,      ///< Borrowed `&T` or `&mut T` to `element`.
+    ComptimeInt,    ///< Integer that exists only at compile time.
+    ComptimeFloat,  ///< Float that exists only at compile time.
 };
 
 /**
@@ -77,6 +80,7 @@ struct TypeKey {
     std::uint64_t length = 0;              ///< Array length.
     std::uint16_t bit_width = 0;           ///< Integer/float width in bits.
     bool is_signed = false;                ///< Signedness for integer types.
+    bool is_mutable = false;               ///< True for `*T` and `&mut T`.
     StringId name = INVALID_STRING_ID;     ///< Nominal name for structs/enums.
     std::vector<TypeId> params;            ///< Function parameter types.
 
@@ -90,7 +94,8 @@ struct TypeKey {
         return tag == other.tag && element == other.element &&
                return_type == other.return_type && length == other.length &&
                bit_width == other.bit_width && is_signed == other.is_signed &&
-               name == other.name && params == other.params;
+               is_mutable == other.is_mutable && name == other.name &&
+               params == other.params;
     }
 };
 
@@ -141,6 +146,8 @@ enum class ValueTag : std::uint8_t {
     Char,       ///< Character stored in `bits`.
     Null,       ///< Null value.
     Aggregate,  ///< Aggregate of `elements`.
+    Function,   ///< Function; `bits` is its index in the program.
+    Global,     ///< Address of a global; `bits` is its index in the program.
 };
 
 /**
@@ -342,6 +349,13 @@ class InternPool {
      */
     TypeId int_type(unsigned bit_width, bool is_signed = true);
     /**
+     * @brief Returns `usize` or `isize`, which are distinct from `u64`/`i64`.
+     *
+     * @param[in] is_signed True for `isize`.
+     * @return Canonical pointer-sized integer type.
+     */
+    TypeId size_type(bool is_signed);
+    /**
      * @brief Returns a floating-point type.
      *
      * @param[in] bit_width Width in bits.
@@ -358,9 +372,23 @@ class InternPool {
      * @brief Returns a pointer type to `pointee`.
      *
      * @param[in] pointee Pointee type.
+     * @param[in] is_mutable False for `*const T`.
      * @return Canonical pointer type.
      */
-    TypeId pointer(TypeId pointee);
+    TypeId pointer(TypeId pointee, bool is_mutable = true);
+    /**
+     * @brief Returns a reference type to `pointee`.
+     *
+     * @param[in] pointee Referenced type.
+     * @param[in] is_mutable True for `&mut T`.
+     * @return Canonical reference type.
+     */
+    TypeId reference(TypeId pointee, bool is_mutable);
+    /// @brief Returns the type of an integer that is only known at compile
+    /// time.
+    TypeId comptime_int_type();
+    /// @brief Returns the type of a float that is only known at compile time.
+    TypeId comptime_float_type();
     /**
      * @brief Returns a fixed array type.
      *

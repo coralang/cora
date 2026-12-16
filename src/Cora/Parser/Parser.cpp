@@ -335,7 +335,12 @@ void Parser::addParsedDecl(Node::NIndex node, std::size_t node_begin,
 Token Parser::peek(std::size_t lookahead) const {
     const std::size_t limit = std::min(m_limit, m_ast.tokenCount());
     const std::size_t index = m_cursor + lookahead;
-    if (index < limit) {
+    // Once the parser stops emitting (the error limit was reached),
+    // `advance`
+    // no longer moves, so every token must read as the end of the file;
+    // otherwise a loop or recursion waiting for the next token never
+    // ends.
+    if (m_emitting && index < limit) {
         return m_ast.token(index);
     }
 

@@ -99,8 +99,8 @@
     F(T_GOTO, "goto")         \
     F(T_CONST, "const")       \
     F(T_UNION, "union")       \
-    F(T_MATCH, "match")       \
     F(T_WHILE, "while")       \
+    F(T_SWITCH, "switch")     \
     F(T_BREAK, "break")       \
     F(T_USING, "using")       \
     F(T_STRUCT, "struct")     \
@@ -135,7 +135,7 @@
     F(T_YIELD, "yield")       \
     F(T_FINAL, "final")       \
     F(T_CATCH, "catch")       \
-    F(T_SWITCH, "switch")     \
+    F(T_MATCH, "match")       \
     F(T_DELETE, "delete")     \
     F(T_EXPORT, "export")     \
     F(T_INLINE, "inline")     \

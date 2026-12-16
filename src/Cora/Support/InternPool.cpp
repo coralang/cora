@@ -116,7 +116,7 @@ namespace {
         case TypeTag::Float:
             return "float";
         case TypeTag::String:
-            return "string";
+            return "str";
         case TypeTag::Null:
             return "null";
         case TypeTag::Pointer:
@@ -135,6 +135,12 @@ namespace {
             return "generic";
         case TypeTag::Unknown:
             return "unknown";
+        case TypeTag::Reference:
+            return "reference";
+        case TypeTag::ComptimeInt:
+            return "comptime_int";
+        case TypeTag::ComptimeFloat:
+            return "comptime_float";
     }
     return "?";
 }
@@ -148,6 +154,7 @@ std::size_t TypeKeyHash::operator()(const TypeKey& key) const noexcept {
     hash = hash_combine(hash, std::hash<std::uint64_t>{}(key.length));
     hash = hash_combine(hash, std::hash<std::uint16_t>{}(key.bit_width));
     hash = hash_combine(hash, std::hash<bool>{}(key.is_signed));
+    hash = hash_combine(hash, std::hash<bool>{}(key.is_mutable));
     hash = hash_combine(hash, std::hash<StringId>{}(key.name));
     for (TypeId param : key.params) {
         hash = hash_combine(hash, std::hash<TypeId>{}(param));
@@ -264,16 +271,25 @@ TypeId InternPool::intern_type(const TypeKey& key) {
     std::ostringstream display;
     switch (key.tag) {
         case TypeTag::Int:
-            display << 'i' << key.bit_width;
-            break;
         case TypeTag::UInt:
-            display << 'u' << key.bit_width;
+            // `usize` and `isize` carry a name; other integers do not.
+            if (key.name != INVALID_STRING_ID && key.name < strings_.size()) {
+                display << strings_[key.name];
+            } else {
+                display << (key.tag == TypeTag::Int ? 'i' : 'u')
+                        << key.bit_width;
+            }
             break;
         case TypeTag::Float:
             display << 'f' << key.bit_width;
             break;
         case TypeTag::Pointer:
-            display << '*';
+        case TypeTag::Reference:
+            if (key.tag == TypeTag::Pointer) {
+                display << (key.is_mutable ? "*" : "*const ");
+            } else {
+                display << (key.is_mutable ? "&mut " : "&");
+            }
             if (key.element < types_.size()) {
                 display << types_[key.element].display;
             } else {
@@ -294,7 +310,7 @@ TypeId InternPool::intern_type(const TypeKey& key) {
             }
             break;
         case TypeTag::Function:
-            display << "fn(";
+            display << "func(";
             for (std::size_t index = 0; index < key.params.size(); ++index) {
                 if (index != 0) {
                     display << ", ";
@@ -371,6 +387,15 @@ TypeId InternPool::int_type(unsigned bit_width, bool is_signed) {
     return intern_type(key);
 }
 
+TypeId InternPool::size_type(bool is_signed) {
+    TypeKey key;
+    key.tag = is_signed ? TypeTag::Int : TypeTag::UInt;
+    key.bit_width = 64;
+    key.is_signed = is_signed;
+    key.name = intern_string(is_signed ? "isize" : "usize");
+    return intern_type(key);
+}
+
 TypeId InternPool::float_type(unsigned bit_width) {
     TypeKey key;
     key.tag = TypeTag::Float;
@@ -396,10 +421,31 @@ TypeId InternPool::unknown_type() {
     return intern_type(key);
 }
 
-TypeId InternPool::pointer(TypeId pointee) {
+TypeId InternPool::pointer(TypeId pointee, bool is_mutable) {
     TypeKey key;
     key.tag = TypeTag::Pointer;
     key.element = pointee;
+    key.is_mutable = is_mutable;
+    return intern_type(key);
+}
+
+TypeId InternPool::reference(TypeId pointee, bool is_mutable) {
+    TypeKey key;
+    key.tag = TypeTag::Reference;
+    key.element = pointee;
+    key.is_mutable = is_mutable;
+    return intern_type(key);
+}
+
+TypeId InternPool::comptime_int_type() {
+    TypeKey key;
+    key.tag = TypeTag::ComptimeInt;
+    return intern_type(key);
+}
+
+TypeId InternPool::comptime_float_type() {
+    TypeKey key;
+    key.tag = TypeTag::ComptimeFloat;
     return intern_type(key);
 }
 
@@ -532,7 +578,16 @@ TypeId InternPool::parse_type(std::string_view text) {
     }
 
     if (text.front() == '*' || text.front() == '&') {
-        return pointer(parse_type(text.substr(1)));
+        const bool is_pointer = text.front() == '*';
+        std::string_view rest = trim(text.substr(1));
+        // Pointers are mutable unless `const`; references only with `mut`.
+        const bool qualified =
+            starts_with(rest, is_pointer ? "const " : "mut ");
+        if (qualified) {
+            rest = trim(rest.substr(rest.find(' ') + 1));
+        }
+        return is_pointer ? pointer(parse_type(rest), !qualified)
+                          : reference(parse_type(rest), qualified);
     }
 
     if (text.front() == '[' && text.back() == ']') {

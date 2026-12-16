@@ -5,7 +5,7 @@
  * The lexer is a single-pass cursor over an immutable source view. Every call
  * to `next()` advances that cursor past exactly one emitted token, including
  * documentation and error tokens. No scan allocates; only `lex()` allocates
- * when it builds the owning `TokenList`.
+ * when it builds the owning `TokenStream`.
  */
 #ifndef CORA_LEXER_LEXER_H
 #define CORA_LEXER_LEXER_H
@@ -94,27 +94,63 @@ class Lexer final {
     [[nodiscard]] bool skipTrivia(Token& documentation) noexcept;
 
     /**
-     * @brief Scans a string or character literal.
+     * @brief Scans a character literal after its opening quote position.
      *
-     * @param[in] quote Opening quote character.
-     * @param[in] start Byte offset of the opening quote.
-     * @return Literal or error token.
+     * The cursor must point at the opening single quote. Any literal prefix
+     * is already reflected in `start`.
+     *
+     * @param[in] start Byte offset of the first literal byte (prefix or quote).
+     * @param[in] raw True for raw `r`/`R` character literals.
+     * @return Character literal or error token.
      */
-    [[nodiscard]] Token scanString(char quote, std::size_t start) noexcept;
+    [[nodiscard]] Token scanCharacter(std::size_t start, bool raw) noexcept;
+
+    /**
+     * @brief Scans an ordinary string literal.
+     *
+     * The cursor must point at the opening double quote. Any literal prefix
+     * is already reflected in `start`.
+     *
+     * @param[in] start Byte offset of the first literal byte (prefix or quote).
+     * @return String literal or error token.
+     */
+    [[nodiscard]] Token scanNormalString(std::size_t start) noexcept;
+
+    /**
+     * @brief Scans a raw string literal.
+     *
+     * Supports plain raw strings, brace-delimited raw strings, and custom
+     * identifier-delimited raw strings. The cursor must point at the opening
+     * double quote; any prefix is reflected in `start`.
+     *
+     * @param[in] start Byte offset of the first literal byte (prefix or quote).
+     * @return String literal or error token.
+     */
+    [[nodiscard]] Token scanRawString(std::size_t start) noexcept;
+
+    /**
+     * @brief Consumes a malformed prefixed literal for error recovery.
+     *
+     * @param[in] tag Error tag to emit for the malformed prefix.
+     * @param[in] start Byte offset of the first prefix byte.
+     * @return Prefix error token covering the consumed literal.
+     */
+    [[nodiscard]] Token scanLiteralPrefixError(Token::Tag tag,
+                                               std::size_t start) noexcept;
 
     /**
      * @brief Scans a numeric literal.
      *
-     * @param[in] start Byte offset of the first digit.
+     * @param[in] start Byte offset of the first digit or leading decimal dot.
      * @return Numeric literal or error token.
      */
     [[nodiscard]] Token scanNumber(std::size_t start) noexcept;
 
     /**
-     * @brief Scans an identifier or keyword.
+     * @brief Scans an identifier, keyword, or prefixed literal.
      *
      * @param[in] start Byte offset of the first identifier character.
-     * @return Identifier, keyword, or error token.
+     * @return Identifier, keyword, literal, or error token.
      */
     [[nodiscard]] Token scanIdentifier(std::size_t start) noexcept;
 

@@ -84,23 +84,33 @@ void patchNodeData(Node::Tag tag, Node::Data& data, std::int64_t node_delta,
     switch (tag) {
         case Node::Tag::Root:
         case Node::Tag::Block:
-        case Node::Tag::StructDecl:
-        case Node::Tag::ArrayInit:
+        case Node::Tag::IfFull:
         case Node::Tag::ForC:
         case Node::Tag::ForRange:
-        case Node::Tag::IfFull:
+        case Node::Tag::ArrayInit:
+        case Node::Tag::Tuple:
+        case Node::Tag::TypeTuple:
+        case Node::Tag::GenericParams:
+        case Node::Tag::CaptureClause:
+        case Node::Tag::SwitchCase:
+        case Node::Tag::SliceExpr:
+        case Node::Tag::StructDecl:
+        case Node::Tag::UnionDecl:
+        case Node::Tag::EnumDecl:
+        case Node::Tag::TypeDecl:
             data.list.start = extra(data.list.start);
             break;
         case Node::Tag::FnDecl:
+        case Node::Tag::Closure:
         case Node::Tag::TypeFn:
             data.pair.a = extra(data.pair.a);
             data.pair.b = node(data.pair.b);
             break;
         case Node::Tag::Call:
-            data.call.callee = node(data.call.callee);
-            data.call.extra = extra(data.call.extra);
-            break;
         case Node::Tag::StructInit:
+        case Node::Tag::GenericArgs:
+        case Node::Tag::CompoundArrayInit:
+        case Node::Tag::SwitchStmt:
             data.call.callee = node(data.call.callee);
             data.call.extra = extra(data.call.extra);
             break;
@@ -120,6 +130,9 @@ void patchNodeData(Node::Tag tag, Node::Data& data, std::int64_t node_delta,
         case Node::Tag::ConstDecl:
         case Node::Tag::FieldDecl:
         case Node::Tag::Param:
+        case Node::Tag::EnumVariant:
+        case Node::Tag::TupleItem:
+        case Node::Tag::GenericParam:
             data.pair.a = node(data.pair.a);
             data.pair.b = node(data.pair.b);
             break;
@@ -132,13 +145,20 @@ void patchNodeData(Node::Tag tag, Node::Data& data, std::int64_t node_delta,
         case Node::Tag::Paren:
         case Node::Tag::Unary:
         case Node::Tag::Defer:
+        case Node::Tag::GotoStmt:
+        case Node::Tag::LabelStmt:
+        case Node::Tag::Unsafe:
         case Node::Tag::TypePointer:
-        case Node::Tag::TypeDecl:
+        case Node::Tag::TypeConst:
+        case Node::Tag::TypeSlice:
+        case Node::Tag::TypeOptional:
             data.pair.a = node(data.pair.a);
             break;
         case Node::Tag::ImportDecl:
+        case Node::Tag::EmptyStmt:
         case Node::Tag::Break:
         case Node::Tag::Continue:
+        case Node::Tag::Capture:
         case Node::Tag::Identifier:
         case Node::Tag::IntLit:
         case Node::Tag::FloatLit:
@@ -146,6 +166,7 @@ void patchNodeData(Node::Tag tag, Node::Data& data, std::int64_t node_delta,
         case Node::Tag::CharLit:
         case Node::Tag::BoolLit:
         case Node::Tag::NullLit:
+        case Node::Tag::StructRest:
         case Node::Tag::TypeName:
         case Node::Tag::Malformed:
         case Node::Tag::Count:

@@ -288,19 +288,68 @@ struct AST {
     [[nodiscard]] NodeIndex paramDefault(NodeIndex param) const noexcept;
 
     /**
-     * @brief Returns the parameter nodes of a function declaration.
+     * @brief Returns the parameter nodes of a function or closure.
      *
-     * @param[in] fn Function node.
+     * @param[in] fn Function or closure node.
      * @return Parameter list; does not include the return-type entry.
      */
     [[nodiscard]] IndexList parameters(NodeIndex fn) const noexcept;
     /**
-     * @brief Returns the return-type node of a function declaration.
+     * @brief Returns the return-type node of a function or closure.
      *
-     * @param[in] fn Function node.
+     * @param[in] fn Function or closure node.
      * @return Return-type node, or `Null` when omitted.
      */
     [[nodiscard]] NodeIndex returnType(NodeIndex fn) const noexcept;
+    /**
+     * @brief Returns the generic-parameter node attached to a declaration.
+     *
+     * @param[in] node Function, closure, aggregate, or alias node.
+     * @return `GenericParams` node, or `Null` when absent.
+     */
+    [[nodiscard]] NodeIndex genericParams(NodeIndex node) const noexcept;
+    /**
+     * @brief Returns the capture clause of a closure.
+     *
+     * @param[in] closure Closure node.
+     * @return `CaptureClause` node, or `Null` when absent.
+     */
+    [[nodiscard]] NodeIndex captureClause(NodeIndex closure) const noexcept;
+    /**
+     * @brief Returns the generic parameters of an aggregate declaration.
+     *
+     * @param[in] decl Struct, union, or enum node.
+     * @return `GenericParams` node, or `Null` when absent.
+     */
+    [[nodiscard]] NodeIndex aggregateGenerics(NodeIndex decl) const noexcept;
+    /**
+     * @brief Returns the explicit backing type of an enum declaration.
+     *
+     * @param[in] decl Enum node.
+     * @return Type node, or `Null` when omitted.
+     */
+    [[nodiscard]] NodeIndex enumBackingType(NodeIndex decl) const noexcept;
+    /**
+     * @brief Returns the target type or aggregate of an alias declaration.
+     *
+     * @param[in] decl `TypeDecl` node.
+     * @return Target node, or `Null` when absent.
+     */
+    [[nodiscard]] NodeIndex typeAliasTarget(NodeIndex decl) const noexcept;
+    /**
+     * @brief Returns the generic parameters of a type alias.
+     *
+     * @param[in] decl `TypeDecl` node.
+     * @return `GenericParams` node, or `Null` when absent.
+     */
+    [[nodiscard]] NodeIndex typeAliasGenerics(NodeIndex decl) const noexcept;
+    /**
+     * @brief Returns the `extern` ABI literal token of a function type.
+     *
+     * @param[in] type `TypeFn` node.
+     * @return String-literal token, or `TNull` when absent.
+     */
+    [[nodiscard]] TokenIndex typeFnExternToken(NodeIndex type) const noexcept;
 
     // -------- Tokens / source -------------------------------------------
     /**

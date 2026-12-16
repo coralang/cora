@@ -26,23 +26,38 @@ namespace cora::ast {
     X(Root)                   \
     X(ImportDecl)             \
     X(StructDecl)             \
+    X(UnionDecl)              \
+    X(EnumDecl)               \
+    X(EnumVariant)            \
     X(FieldDecl)              \
     X(FnDecl)                 \
+    X(Closure)                \
     X(Param)                  \
     X(LetDecl)                \
     X(ConstDecl)              \
     X(TypeDecl)               \
+    X(GenericParams)          \
+    X(GenericParam)           \
+    X(GenericArgs)            \
     X(Block)                  \
+    X(EmptyStmt)              \
     X(ExprStmt)               \
     X(IfSimple)               \
     X(IfFull)                 \
+    X(SwitchStmt)             \
+    X(SwitchCase)             \
+    X(CaptureClause)          \
+    X(Capture)                \
     X(While)                  \
     X(ForC)                   \
     X(ForRange)               \
     X(Return)                 \
     X(Break)                  \
     X(Continue)               \
+    X(GotoStmt)               \
+    X(LabelStmt)              \
     X(Defer)                  \
+    X(Unsafe)                 \
     X(Identifier)             \
     X(IntLit)                 \
     X(FloatLit)               \
@@ -56,12 +71,21 @@ namespace cora::ast {
     X(Call)                   \
     X(FieldAccess)            \
     X(IndexExpr)              \
+    X(SliceExpr)              \
     X(ArrayInit)              \
+    X(CompoundArrayInit)      \
     X(StructInit)             \
+    X(StructRest)             \
+    X(Tuple)                  \
+    X(TupleItem)              \
     X(Paren)                  \
     X(TypeName)               \
     X(TypeArray)              \
+    X(TypeSlice)              \
+    X(TypeOptional)           \
+    X(TypeTuple)              \
     X(TypePointer)            \
+    X(TypeConst)              \
     X(TypeFn)                 \
     X(Malformed)
 
