@@ -53,6 +53,7 @@ struct DriverOptions {
     std::string output;                 ///< Output path; empty means stdout.
     std::size_t jobs = 0;               ///< Accepted for compatibility.
     bool emit_cir = true;               ///< Print lowered CIR.
+    bool emit_air = false;              ///< Print analyzed AIR.
     bool check = false;                 ///< Parse/lower without emitting.
     bool warnings_as_errors = false;    ///< Promote warnings to errors.
     ColorMode color = ColorMode::Auto;  ///< Color policy.

@@ -43,8 +43,33 @@ struct CondBrView {
  * @brief Typed view of an `Alloca` instruction.
  */
 struct AllocaView {
-    Ref type = VOID_REF;  ///< Allocated type reference.
-    StringRef name = 0;   ///< Local name.
+    Ref type = VOID_REF;       ///< Allocated type reference.
+    StringRef name = 0;        ///< Local name.
+    std::uint32_t flags = 0;   ///< `ALLOCA_CONST`/`ALLOCA_MUTABLE` flags.
+};
+
+/**
+ * @brief Typed view of a `StructType` instruction.
+ */
+struct StructTypeView {
+    std::span<const Ref> fields{};  ///< Flat `(name, type, default)` triples.
+};
+
+/**
+ * @brief Typed view of a `StructInit` instruction.
+ */
+struct StructInitView {
+    Ref type = VOID_REF;            ///< Struct type reference.
+    std::span<const Ref> fields{};  ///< Flat `(name, value)` pairs.
+};
+
+/**
+ * @brief Typed view of a `ForIn` instruction.
+ */
+struct ForInView {
+    Ref iterable = VOID_REF;  ///< Iterated expression.
+    Ref binding = VOID_REF;   ///< Loop `Alloca` binding.
+    Ref body = VOID_REF;      ///< Loop body block.
 };
 
 /**
@@ -127,6 +152,43 @@ struct DeclRefView {
  * @return Typed view.
  */
 [[nodiscard]] DeclRefView viewDeclRef(const Chunk& chunk, Ref ref);
+
+/**
+ * @brief Returns a length-prefixed reference list from `extra`.
+ *
+ * @param[in] chunk Chunk owning the words.
+ * @param[in] offset Offset of the stored count word.
+ * @return Stored references, or an empty span when the list is invalid.
+ */
+[[nodiscard]] std::span<const Ref> viewRefList(const Chunk& chunk,
+                                               std::uint32_t offset);
+
+/**
+ * @brief Builds a struct-type view.
+ *
+ * @param[in] chunk Chunk owning the instruction.
+ * @param[in] ref `StructType` instruction reference.
+ * @return Typed view.
+ */
+[[nodiscard]] StructTypeView viewStructType(const Chunk& chunk, Ref ref);
+
+/**
+ * @brief Builds a struct-initializer view.
+ *
+ * @param[in] chunk Chunk owning the instruction.
+ * @param[in] ref `StructInit` instruction reference.
+ * @return Typed view.
+ */
+[[nodiscard]] StructInitView viewStructInit(const Chunk& chunk, Ref ref);
+
+/**
+ * @brief Builds a range-loop view.
+ *
+ * @param[in] chunk Chunk owning the instruction.
+ * @param[in] ref `ForIn` instruction reference.
+ * @return Typed view.
+ */
+[[nodiscard]] ForInView viewForIn(const Chunk& chunk, Ref ref);
 
 }  // namespace cora::cir
 

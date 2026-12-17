@@ -1,0 +1,13 @@
+func add(a: u32, b: u32) -> u32 {
+    return a + b;
+}
+
+func main() -> u32 {
+    result := add(5, 3)
+
+    if (result != 8) {
+        return 1;
+    }
+
+    return 0;
+}

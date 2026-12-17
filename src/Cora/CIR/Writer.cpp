@@ -75,22 +75,31 @@ void put_bytes(std::vector<std::byte>& out, const void* data,
  * @param[in,out] out Destination buffer.
  * @param[in] decl Declaration to encode.
  * @param[in] name_offset Offset of the declaration name in the name pool.
+ * @param[in] owner_offset Offset of the owning type name in the name pool.
  */
 void put_decl(std::vector<std::byte>& out, const Decl& decl,
-              std::uint32_t name_offset) {
+              std::uint32_t name_offset, std::uint32_t owner_offset) {
     const std::size_t name_len = decl.name.size();
+    const std::size_t owner_len = decl.owner.size();
     if (name_len > UINT32_MAX) {
         throw std::length_error("CIR declaration name is too long");
+    }
+    if (owner_len > UINT32_MAX) {
+        throw std::length_error("CIR declaration owner is too long");
     }
     put_u32(out, name_offset);
     put_u32(out, static_cast<std::uint32_t>(name_len));
     put_u8(out, static_cast<std::uint8_t>(decl.kind));
     put_u8(out, decl.is_export ? 1 : 0);
-    put_u8(out, 0);
+    put_u8(out, static_cast<std::uint8_t>(
+                    (decl.has_receiver ? 1U : 0U) |
+                    (decl.is_extern ? 2U : 0U)));
     put_u8(out, 0);
     put_bytes(out, decl.sig_hash.data(), decl.sig_hash.size());
     put_bytes(out, decl.body_hash.data(), decl.body_hash.size());
     put_u32(out, decl.chunk_index);
+    put_u32(out, owner_offset);
+    put_u32(out, static_cast<std::uint32_t>(owner_len));
 }
 
 /**
@@ -131,8 +140,11 @@ void put_decl(std::vector<std::byte>& out, const Decl& decl,
         if (names.size() > UINT32_MAX) {
             throw std::length_error("CIR declaration name pool is too large");
         }
-        put_decl(records, decl, static_cast<std::uint32_t>(names.size()));
+        put_decl(records, decl, static_cast<std::uint32_t>(names.size()),
+                 static_cast<std::uint32_t>(names.size() +
+                                            decl.name.size()));
         put_bytes(names, decl.name.data(), decl.name.size());
+        put_bytes(names, decl.owner.data(), decl.owner.size());
     }
     put_u32(payload, static_cast<std::uint32_t>(module.decls.size()));
     payload.insert(payload.end(), records.begin(), records.end());

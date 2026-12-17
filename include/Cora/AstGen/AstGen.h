@@ -297,10 +297,11 @@ class AstGen final {
      * @param[in] name Local name.
      * @param[in] type Type reference.
      * @param[in] src Source node.
+     * @param[in] flags `ALLOCA_CONST`/`ALLOCA_MUTABLE` flags.
      * @return `Alloca` reference.
      */
     cir::Ref declareLocal(std::string_view name, cir::Ref type,
-                          ast::NodeIndex src);
+                          ast::NodeIndex src, std::uint32_t flags = 0);
 
     const ast::AST& m_ast;           ///< Source tree being lowered.
     cir::Module& m_module;           ///< Destination module.

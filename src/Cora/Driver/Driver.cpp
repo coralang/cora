@@ -3,17 +3,23 @@
  * @brief Implements option parsing, the text/JSON error printer, the
  *        single-buffer pipeline, and the sequential multi-file run.
  *
- * Each input is parsed and lowered independently. Output ordering follows
- * the input list; there is no scheduler or verifier in this front-end demo.
+ * Each input is parsed, lowered to CIR, analyzed, and verified independently.
+ * Output ordering follows the input list; there is no parallel scheduler in
+ * this front-end driver.
  */
 
+#include <Cora/AIR/Printer.h>
+#include <Cora/AIR/Verifier.h>
 #include <Cora/AST/AST.h>
 #include <Cora/AstGen/AstGen.h>
 #include <Cora/CIR/CIR.h>
 #include <Cora/CIR/Printer.h>
 #include <Cora/Driver/Driver.h>
 #include <Cora/Parser/Parser.h>
+#include <Cora/Sema/Sema.h>
+#include <Cora/Support/InternPool.h>
 
+#include <array>
 #include <cstdint>
 #include <fstream>
 #include <iterator>
@@ -196,8 +202,8 @@ void emit_error(std::ostream& err, const DriverOptions& options,
  * @brief Parses and lowers one file, appending diagnostics on failure.
  *
  * @param[in] path Source path.
- * @param[in,out] out Stream receiving the CIR dump.
- * @param[in,out] err Stream receiving read/parse errors.
+ * @param[in,out] out Stream receiving the CIR/AIR dump.
+ * @param[in,out] err Stream receiving read/parse/sema/verifier errors.
  * @param[in] check_only True to print only an `ok` line.
  * @param[in] options Formatting options.
  * @return Process exit code for this file.
@@ -218,8 +224,55 @@ int run_file(const std::string& path, std::ostream& out, std::ostream& err,
         return 1;
     }
 
+    support::InternPool pool;
+    const std::size_t slash = path.find_last_of("/\\");
+    const std::size_t start = slash == std::string::npos ? 0 : slash + 1;
+    const std::size_t dot = path.find_last_of('.');
+    const std::string module_name =
+        path.substr(start, dot != std::string::npos && dot > start
+                                ? dot - start
+                                : std::string::npos);
+    const sema::SourceModule input{module_name, &module, path};
+    const std::array<sema::SourceModule, 1> modules{input};
+    const sema::Result analysis = sema::analyze(modules, pool);
+    bool failed = false;
+    for (const sema::Diagnostic& diagnostic : analysis.diagnostics) {
+        const bool is_error =
+            diagnostic.severity == sema::Severity::Error ||
+            options.warnings_as_errors;
+        if (!is_error) {
+            continue;
+        }
+        failed = true;
+        std::ostringstream message;
+        message << diagnostic.line << ':' << diagnostic.column << ": "
+                << diagnostic.message;
+        emit_error(err, options, path, message.str());
+    }
+    if (failed) {
+        return 1;
+    }
+
+    const std::vector<std::string> problems =
+        air::Verifier::verify(analysis.module, pool);
+    for (const std::string& problem : problems) {
+        emit_error(err, options, path,
+                   "AIR verifier: " + problem);
+    }
+    if (!problems.empty()) {
+        return 1;
+    }
+
     if (check_only) {
         out << path << ": ok\n";
+        return 0;
+    }
+
+    if (options.emit_air) {
+        out << "; Analyzed " << path << " to " << analysis.module.functions.size()
+            << " AIR functions and " << analysis.module.globals.size()
+            << " globals.\n";
+        air::Printer::print(analysis.module, pool, out);
         return 0;
     }
 
@@ -272,11 +325,18 @@ bool parse_driver_options(int argc, char** argv, DriverOptions& options,
         }
         if (arg == "--emit-cir") {
             options.emit_cir = true;
+            options.emit_air = false;
+            continue;
+        }
+        if (arg == "--emit-air") {
+            options.emit_air = true;
+            options.emit_cir = false;
             continue;
         }
         if (arg == "--check") {
             options.check = true;
             options.emit_cir = false;
+            options.emit_air = false;
             continue;
         }
         if (arg == "--Werror" || arg == "-Werror") {
@@ -366,9 +426,10 @@ std::string driver_usage() {
            "  -j, --jobs <n>                 job count (accepted; runs "
            "sequentially)\n"
            "      --emit-cir                 print lowered CIR (default)\n"
-           "      --check                    parse and lower without printing "
-           "CIR\n"
-           "  -o, --output <file>            write CIR output to <file> "
+           "      --emit-air                 analyze and print AIR\n"
+           "      --check                    parse and analyze without printing "
+           "output\n"
+           "  -o, --output <file>            write output to <file> "
            "('-' = stdout)\n"
            "      --Werror                   treat warnings as errors\n"
            "      --color[=auto|always|never]\n"

@@ -106,6 +106,17 @@ enum class DiagID : std::uint16_t {
     err_invalid_token,               ///< Lexer produced an unusable token.
     err_unterminated_comment,        ///< Block comment reaches end of file.
 
+    // ── Sema (extended) ───────────────────────────────────
+    err_comptime_eval,        ///< Compile-time evaluation failed.
+    err_invalid_operation,    ///< Operation is not valid for its operands.
+    err_out_of_range,         ///< Value does not fit its target type.
+    err_dependency_loop,      ///< Declaration depends on itself.
+    err_not_mutable,          ///< Assignment to an immutable place.
+    err_not_comptime,         ///< Runtime value used in a comptime context.
+    err_missing_return,       ///< Function body can fall off without a value.
+    err_sema_unsupported,     ///< Construct is not supported by Sema yet.
+    err_unresolved_import,    ///< Import names no known module.
+
     num_diags,  ///< Number of real diagnostics; table size marker.
 };
 
@@ -222,6 +233,24 @@ inline constexpr std::array<DiagInfo, NumDiags> DiagTable = {{
      false},
     {"", "E1006", "unterminated block comment", DiagDefault::Error,
      DiagPhase::Lexer, false},
+
+    // Sema (extended)
+    {"", "E3006", "compile-time evaluation error: %0", DiagDefault::Error,
+     DiagPhase::Sema, false},
+    {"", "E3007", "%0", DiagDefault::Error, DiagPhase::Sema, false},
+    {"", "E3008", "value %0 is out of range for '%1'", DiagDefault::Error,
+     DiagPhase::Sema, false},
+    {"", "E3009", "dependency loop involving '%0'", DiagDefault::Error,
+     DiagPhase::Sema, false},
+    {"", "E3010", "cannot %0", DiagDefault::Error, DiagPhase::Sema, false},
+    {"", "E3011", "'%0' is not available at compile time",
+     DiagDefault::Error, DiagPhase::Sema, false},
+    {"", "E3012", "missing return of type '%0'", DiagDefault::Error,
+     DiagPhase::Sema, false},
+    {"", "E3013", "unsupported: %0", DiagDefault::Error, DiagPhase::Sema,
+     false},
+    {"", "E3014", "unresolved import '%0'", DiagDefault::Error,
+     DiagPhase::Sema, false},
 }};
 
 static_assert(DiagTable.size() == NumDiags);

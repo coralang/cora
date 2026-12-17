@@ -367,7 +367,7 @@ void AstGen::lowerFunction(ast::NodeIndex node) {
         const cir::Ref param_ref =
             emit(cir::Op::Param, intern(param_name), param_type, param);
         params.push_back(param_ref);
-        (void)declareLocal(param_name, param_type, param);
+        (void)declareLocal(param_name, param_type, param, 0);
     }
 
     const cir::Ref body = lowerBody(fn.body, true);
@@ -391,7 +391,10 @@ void AstGen::lowerGlobal(ast::NodeIndex node) {
     m_scopes.emplace_back();
 
     const cir::Ref type = lowerType(m_ast.data(node).pair.a);
-    const cir::Ref alloca = declareLocal(name, type, node);
+    const std::uint32_t flags = m_ast.tag(node) == NodeTag::ConstDecl
+                                    ? cir::ALLOCA_CONST
+                                    : cir::ALLOCA_MUTABLE;
+    const cir::Ref alloca = declareLocal(name, type, node, flags);
     const ast::NodeIndex init = m_ast.data(node).pair.b;
     if (init != ast::Node::NNull) {
         const cir::Ref value = lowerExpr(init);
@@ -485,7 +488,7 @@ cir::Ref AstGen::lowerExpr(ast::NodeIndex node) {
                         static_cast<std::uint32_t>(contents.size()), node);
         }
         case NodeTag::CharLit:
-            return emit(cir::Op::IntLiteral,
+            return emit(cir::Op::CharLiteral,
                         parseCharacter(text(m_ast.mainToken(node))), 0, node);
         case NodeTag::BoolLit:
             return emit(cir::Op::BoolLiteral,
@@ -499,16 +502,29 @@ cir::Ref AstGen::lowerExpr(ast::NodeIndex node) {
             switch (m_ast.tokenTag(m_ast.mainToken(node))) {
                 case TokenTag::T_NOT:
                 case TokenTag::T_KW_NOT:
-                case TokenTag::T_BITNOT:
                     return emit(cir::Op::Not, operand, 0, node);
+                case TokenTag::T_BITNOT:
+                    return emit(cir::Op::BitNot, operand, 0, node);
                 case TokenTag::T_MINUS:
                     return emit(cir::Op::Neg, operand, 0, node);
                 case TokenTag::T_MUL:
                     return emit(cir::Op::Load, operand, 0, node);
+                case TokenTag::T_BITAND:
+                    return emit(cir::Op::AddrOf, operand, 0, node);
                 case TokenTag::T_INC:
-                    return emit(cir::Op::Add, operand, cir::ONE_REF, node);
-                case TokenTag::T_DEC:
-                    return emit(cir::Op::Sub, operand, cir::ONE_REF, node);
+                case TokenTag::T_DEC: {
+                    const bool postfix = m_ast.firstToken(node) !=
+                                         m_ast.mainToken(node);
+                    std::uint32_t flags = 0;
+                    if (postfix) {
+                        flags |= cir::INCDEC_POSTFIX;
+                    }
+                    if (m_ast.tokenTag(m_ast.mainToken(node)) ==
+                        TokenTag::T_DEC) {
+                        flags |= cir::INCDEC_DECREMENT;
+                    }
+                    return emit(cir::Op::IncDec, operand, flags, node);
+                }
                 default:
                     return operand;
             }
@@ -578,13 +594,13 @@ cir::Ref AstGen::lowerExpr(ast::NodeIndex node) {
             const cir::Ref type = lowerExpr(m_ast.data(node).call.callee);
             const ast::IndexList fields =
                 m_ast.extraList(m_ast.data(node).call.extra);
-            const auto offset =
-                static_cast<std::uint32_t>(chunk().extra.size());
+            std::vector<cir::Ref> members;
+            members.reserve(fields.count);
             for (std::size_t index = 0; index + 1 < fields.count; index += 2) {
-                chunk().extra.push_back(intern(text(fields[index])));
-                chunk().extra.push_back(lowerExpr(fields[index + 1]));
+                members.push_back(intern(text(fields[index])));
+                members.push_back(lowerExpr(fields[index + 1]));
             }
-            return emit(cir::Op::StructInit, type, offset, node);
+            return emit(cir::Op::StructInit, type, addRefList(members), node);
         }
         case NodeTag::Paren:
             return lowerExpr(m_ast.data(node).pair.a);
@@ -612,9 +628,12 @@ cir::Ref AstGen::lowerLValue(ast::NodeIndex node) {
 
 cir::Ref AstGen::lowerShortCircuit(ast::NodeIndex node, bool is_and) {
     const cir::Ref bool_type = emit(cir::Op::TypeName, intern("bool"), 4, node);
+    const auto alloca_extra =
+        static_cast<std::uint32_t>(chunk().extra.size());
+    chunk().extra.push_back(intern(is_and ? "$and" : "$or"));
+    chunk().extra.push_back(cir::ALLOCA_MUTABLE);
     const cir::Ref temp =
-        emit(cir::Op::Alloca, bool_type,
-             addExtraWord(intern(is_and ? "$and" : "$or")), node);
+        emit(cir::Op::Alloca, bool_type, alloca_extra, node);
 
     const cir::Ref lhs = lowerExpr(m_ast.data(node).binary.lhs);
     (void)emit(cir::Op::Store, temp, lhs, node);
@@ -657,7 +676,10 @@ void AstGen::lowerStmt(ast::NodeIndex node, std::vector<cir::Ref>& out) {
         case NodeTag::ConstDecl: {
             const std::string_view name = text(m_ast.mainToken(node));
             const cir::Ref type = lowerType(m_ast.data(node).pair.a);
-            const cir::Ref alloca = declareLocal(name, type, node);
+            const std::uint32_t flags = m_ast.tag(node) == NodeTag::ConstDecl
+                                            ? cir::ALLOCA_CONST
+                                            : cir::ALLOCA_MUTABLE;
+            const cir::Ref alloca = declareLocal(name, type, node, flags);
             out.push_back(alloca);
             const ast::NodeIndex init = m_ast.data(node).pair.b;
             if (init != ast::Node::NNull) {
@@ -769,7 +791,8 @@ void AstGen::lowerControlFlow(ast::NodeIndex node, std::vector<cir::Ref>& out) {
                 loop.binding < m_ast.nodeCount()) {
                 binding = declareLocal(
                     text(m_ast.mainToken(loop.binding)),
-                    lowerType(m_ast.data(loop.binding).pair.a), loop.binding);
+                    lowerType(m_ast.data(loop.binding).pair.a), loop.binding,
+                    0);
             }
             const cir::Ref iterable = lowerExpr(loop.iterable);
             if (binding != cir::VOID_REF) {
@@ -805,7 +828,7 @@ cir::Ref AstGen::lowerBody(ast::NodeIndex node, bool function_body,
     if (function_body) {
         if (!endsWithTerminator(members)) {
             runAllDefers(members);
-            members.push_back(emit(cir::Op::Ret, cir::VOID_REF, 0, node));
+            members.push_back(emit(cir::Op::Ret, cir::VOID_REF, 1, node));
         }
     } else if (!endsWithTerminator(members)) {
         const Scope& scope = m_scopes.back();
@@ -852,7 +875,7 @@ cir::Ref AstGen::lowerBlock(ast::NodeIndex node, bool function_body,
     if (function_body && !returned) {
         if (!endsWithTerminator(members)) {
             runAllDefers(members);
-            members.push_back(emit(cir::Op::Ret, cir::VOID_REF, 0, node));
+            members.push_back(emit(cir::Op::Ret, cir::VOID_REF, 1, node));
         }
     } else if (!function_body && !endsWithTerminator(members)) {
         const Scope& scope = m_scopes.back();
@@ -958,8 +981,10 @@ cir::Ref AstGen::lookupLocal(std::string_view name) const {
 }
 
 cir::Ref AstGen::declareLocal(std::string_view name, cir::Ref type,
-                              ast::NodeIndex src) {
-    const std::uint32_t offset = addExtraWord(intern(name));
+                              ast::NodeIndex src, std::uint32_t flags) {
+    const auto offset = static_cast<std::uint32_t>(chunk().extra.size());
+    chunk().extra.push_back(intern(name));
+    chunk().extra.push_back(flags);
     const cir::Ref alloca = emit(cir::Op::Alloca, type, offset, src);
     if (!name.empty() && !m_scopes.empty()) {
         m_scopes.back().locals.emplace(name, alloca);

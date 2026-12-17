@@ -183,11 +183,49 @@ using Tag = Token::Tag;  ///< Short alias for lexer token tags.
         case Tag::T_PUB:
         case Tag::T_EXTERN:
         case Tag::T_STATIC:
+        case Tag::T_LET:
         case Tag::T_CONST:
             return true;
         default:
             return false;
     }
+}
+
+/**
+ * @brief Returns true when `tag` can start a statement.
+ *
+ * Semicolons are optional between statements, so a statement that ends
+ * immediately before a control-flow keyword is complete rather than missing
+ * a terminator.
+ *
+ * @param[in] tag Token tag.
+ * @return True for statement-starter keywords.
+ */
+[[nodiscard]] bool isStatementStarter(Tag tag) noexcept {
+    switch (tag) {
+        case Tag::T_IF:
+        case Tag::T_WHILE:
+        case Tag::T_FOR:
+        case Tag::T_RETURN:
+        case Tag::T_BREAK:
+        case Tag::T_CONTINUE:
+        case Tag::T_DEFER:
+        case Tag::T_GOTO:
+        case Tag::T_MATCH:
+        case Tag::T_UNSAFE:
+        case Tag::T_LCURLY:
+            return true;
+        default:
+            return false;
+    }
+}
+
+/**
+ * @brief Returns true when `tag` ends or implicitly follows a statement.
+ */
+[[nodiscard]] bool atStatementEnd(Tag tag) noexcept {
+    return isStatementBoundary(tag) || isDeclarationStarter(tag) ||
+           isStatementStarter(tag);
 }
 
 /**
@@ -1395,8 +1433,7 @@ ast::Node::NIndex Parser::parseVarDecl(bool consume_semicolon) {
     }
 
     if (consume_semicolon && !match(Tag::T_SEMI)) {
-        if (!isStatementBoundary(peekTag()) &&
-            !isDeclarationStarter(peekTag())) {
+        if (!atStatementEnd(peekTag())) {
             warnMissingSemicolon();
             synchronizeStatement();
         }
@@ -1417,8 +1454,7 @@ ast::Node::NIndex Parser::parseShorthandDecl(bool consume_semicolon) {
     const Node::NIndex init = parseExpression();
 
     if (consume_semicolon && !match(Tag::T_SEMI)) {
-        if (!isStatementBoundary(peekTag()) &&
-            !isDeclarationStarter(peekTag())) {
+        if (!atStatementEnd(peekTag())) {
             warnMissingSemicolon();
             synchronizeStatement();
         }
@@ -1444,8 +1480,7 @@ ast::Node::NIndex Parser::parseTypedDecl(bool consume_semicolon) {
     }
 
     if (consume_semicolon && !match(Tag::T_SEMI)) {
-        if (!isStatementBoundary(peekTag()) &&
-            !isDeclarationStarter(peekTag())) {
+        if (!atStatementEnd(peekTag())) {
             warnMissingSemicolon();
             synchronizeStatement();
         }
@@ -1838,7 +1873,7 @@ ast::Node::NIndex Parser::parseReturn() {
     (void)advance();
 
     Node::NIndex value = Node::NNull;
-    if (!isStatementBoundary(peekTag())) {
+    if (!isStatementBoundary(peekTag()) && !isStatementStarter(peekTag())) {
         value = parseExpression();
     }
     (void)match(Tag::T_SEMI);
@@ -1914,7 +1949,7 @@ ast::Node::NIndex Parser::parseExpressionStatement() {
     const std::size_t start = cursor();
     const Node::NIndex value = parseExpression();
     if (!match(Tag::T_SEMI)) {
-        if (!isStatementBoundary(peekTag())) {
+        if (!atStatementEnd(peekTag())) {
             warnMissingSemicolon();
             synchronizeStatement();
         }

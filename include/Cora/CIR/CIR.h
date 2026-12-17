@@ -138,6 +138,7 @@ enum class DeclKind : std::uint8_t {
     Type,      ///< Type, struct, or enum declaration.
     Global,    ///< Global variable or constant.
     Test,      ///< Test function.
+    Comptime,  ///< Top-level compile-time block.
 };
 
 /**
@@ -145,8 +146,11 @@ enum class DeclKind : std::uint8_t {
  */
 struct Decl final {
     std::string name;                          ///< Source-level name.
+    std::string owner;                         ///< Owning type for methods.
     DeclKind kind = DeclKind::Function;        ///< Declaration kind.
     bool is_export = false;                    ///< Exported visibility.
+    bool has_receiver = false;                 ///< First parameter is a receiver.
+    bool is_extern = false;                    ///< Extern declaration without a body.
     std::array<std::uint8_t, 32> sig_hash{};   ///< Sema signature hash.
     std::array<std::uint8_t, 32> body_hash{};  ///< Sema body hash.
     std::uint32_t chunk_index = NO_DECL;       ///< Body chunk, or `NO_DECL`.

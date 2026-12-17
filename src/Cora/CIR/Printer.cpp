@@ -142,14 +142,29 @@ void printInstruction(const Chunk& chunk, Ref ref, std::ostream& out) {
             const AllocaView view = viewAlloca(chunk, ref);
             out << " type=" << refName(view.type)
                 << " name=" << quotedRef(chunk, view.name);
+            if (view.flags != 0) {
+                out << " flags=" << view.flags;
+            }
             break;
         }
         case Op::Load:
         case Op::Not:
         case Op::Neg:
+        case Op::BitNot:
+        case Op::AddrOf:
+        case Op::AddrOfMut:
         case Op::Ret:
         case Op::RunDefer:
             out << ' ' << refName(data.a);
+            break;
+        case Op::CharLiteral:
+            out << " '" << static_cast<char>(data.a & 0xFFU) << "'";
+            break;
+        case Op::Typed:
+            out << ' ' << refName(data.a) << " : " << refName(data.b);
+            break;
+        case Op::IncDec:
+            out << ' ' << refName(data.a) << " flags=" << data.b;
             break;
         case Op::Store:
             out << ' ' << refName(data.a) << " <- " << refName(data.b);
@@ -191,19 +206,50 @@ void printInstruction(const Chunk& chunk, Ref ref, std::ostream& out) {
         case Op::Continue:
             break;
         case Op::StructInit:
-            out << " type=" << refName(data.a) << " fields=" << data.b;
+            out << " type=" << refName(data.a)
+                << " extra=" << data.b;
             break;
+        case Op::StructType:
+            out << " extra=" << data.a;
+            break;
+        case Op::ForIn: {
+            const ForInView view = viewForIn(chunk, ref);
+            out << " iterable=" << refName(view.iterable)
+                << " binding=" << refName(view.binding)
+                << " body=" << refName(view.body);
+            break;
+        }
         case Op::FieldAccess:
             out << ' ' << refName(data.a) << " . " << quotedRef(chunk, data.b);
             break;
         case Op::Index:
             out << ' ' << refName(data.a) << '[' << refName(data.b) << ']';
             break;
+        case Op::Slice: {
+            out << ' ' << refName(data.a) << '[';
+            if (static_cast<std::size_t>(data.b) + 1 < chunk.extra.size()) {
+                out << refName(chunk.extra[data.b]) << ".."
+                    << refName(chunk.extra[data.b + 1]);
+            } else {
+                out << "..";
+            }
+            out << ']';
+            break;
+        }
+        case Op::Comptime:
+            out << " stmts=" << refName(data.a)
+                << " value=" << refName(data.b);
+            break;
+        case Op::Unsupported:
+            out << ' ' << quoted(chunk, data.a, data.b);
+            break;
         case Op::TupleInit:
             out << " type=" << refName(data.a) << " values=" << data.b;
             break;
         case Op::PtrType:
+        case Op::ConstPtrType:
         case Op::RefType:
+        case Op::RefMutType:
             out << " of " << refName(data.a);
             break;
         case Op::ArrayType:
@@ -256,6 +302,8 @@ void printInstruction(const Chunk& chunk, Ref ref, std::ostream& out) {
         case Op::Le:
         case Op::Gt:
         case Op::Ge:
+        case Op::BoolAnd:
+        case Op::BoolOr:
             out << ' ' << refName(data.a) << ", " << refName(data.b);
             break;
         case Op::Count:

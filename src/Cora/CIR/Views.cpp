@@ -129,6 +129,9 @@ AllocaView viewAlloca(const Chunk& chunk, Ref alloc_ref) {
     view.type = data.a;
     if (data.b < chunk.extra.size()) {
         view.name = chunk.extra[data.b];
+        if (static_cast<std::size_t>(data.b) + 1 < chunk.extra.size()) {
+            view.flags = chunk.extra[data.b + 1];
+        }
     }
     return view;
 }
@@ -142,6 +145,46 @@ DeclRefView viewDeclRef(const Chunk& chunk, Ref ref) {
     const InstData& data = chunk.data[ref];
     view.name = data.a;
     view.import_idx = data.b;
+    return view;
+}
+
+std::span<const Ref> viewRefList(const Chunk& chunk, std::uint32_t offset) {
+    return extraSlice(chunk, offset);
+}
+
+StructTypeView viewStructType(const Chunk& chunk, Ref ref) {
+    assert(validRef(chunk, ref));
+    StructTypeView view;
+    if (!validRef(chunk, ref) || chunk.op[ref] != Op::StructType) {
+        return view;
+    }
+    view.fields = extraSlice(chunk, chunk.data[ref].a);
+    return view;
+}
+
+StructInitView viewStructInit(const Chunk& chunk, Ref ref) {
+    assert(validRef(chunk, ref));
+    StructInitView view;
+    if (!validRef(chunk, ref) || chunk.op[ref] != Op::StructInit) {
+        return view;
+    }
+    view.type = chunk.data[ref].a;
+    view.fields = extraSlice(chunk, chunk.data[ref].b);
+    return view;
+}
+
+ForInView viewForIn(const Chunk& chunk, Ref ref) {
+    assert(validRef(chunk, ref));
+    ForInView view;
+    if (!validRef(chunk, ref) || chunk.op[ref] != Op::ForIn) {
+        return view;
+    }
+    const std::span<const Ref> parts = extraSlice(chunk, chunk.data[ref].a);
+    if (parts.size() >= 3) {
+        view.iterable = parts[0];
+        view.binding = parts[1];
+        view.body = parts[2];
+    }
     return view;
 }
 

@@ -130,8 +130,35 @@ enum class Op : std::uint8_t {
     Break,
     Continue,
 
+    // Extensions used by Sema and the current front end. New opcodes are
+    // appended here so existing serialized values remain stable.
+    Comptime,
+    Unsupported,
+    ConstPtrType,
+    RefMutType,
+    BoolAnd,
+    BoolOr,
+    CharLiteral,
+    Typed,
+    ForIn,
+    IncDec,
+    AddrOf,
+    AddrOfMut,
+    Slice,
+    StructType,
+    BitNot,
+
     Count
 };
+
+/// @brief `Alloca` flag: the binding is immutable.
+inline constexpr std::uint32_t ALLOCA_CONST = 1U << 0U;
+/// @brief `Alloca` flag: the binding may be written.
+inline constexpr std::uint32_t ALLOCA_MUTABLE = 1U << 1U;
+/// @brief `IncDec` flag: the expression yields the value before the change.
+inline constexpr std::uint32_t INCDEC_POSTFIX = 1U << 0U;
+/// @brief `IncDec` flag: decrement instead of increment.
+inline constexpr std::uint32_t INCDEC_DECREMENT = 1U << 1U;
 
 /**
  * @brief Returns the stable spelling of `op`.

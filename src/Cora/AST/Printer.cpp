@@ -46,7 +46,15 @@ void printNode(const AST& ast, NodeIndex node, std::size_t depth,
         case Node::Tag::Root:
         case Node::Tag::Block:
         case Node::Tag::StructDecl:
-        case Node::Tag::ArrayInit: {
+        case Node::Tag::UnionDecl:
+        case Node::Tag::EnumDecl:
+        case Node::Tag::ArrayInit:
+        case Node::Tag::Tuple:
+        case Node::Tag::TypeTuple:
+        case Node::Tag::GenericParams:
+        case Node::Tag::CaptureClause:
+        case Node::Tag::SliceExpr:
+        case Node::Tag::SwitchCase: {
             const IndexList list = ast.extraList(ast.data(node).list.start);
             for (const NodeIndex item : list) {
                 child(item);
@@ -61,6 +69,32 @@ void printNode(const AST& ast, NodeIndex node, std::size_t depth,
             child(proto.return_type);
             const FnDeclView decl = viewFnDecl(ast, node);
             child(decl.body);
+            break;
+        }
+        case Node::Tag::Closure: {
+            const IndexList parts = ast.extraList(ast.data(node).pair.a);
+            for (std::size_t index = 0; index < parts.count; ++index) {
+                child(parts[index]);
+            }
+            child(ast.data(node).pair.b);
+            break;
+        }
+        case Node::Tag::GenericArgs:
+        case Node::Tag::CompoundArrayInit:
+        case Node::Tag::SwitchStmt: {
+            const Node::Data& data = ast.data(node);
+            child(data.call.callee);
+            const IndexList items = ast.extraList(data.call.extra);
+            for (const NodeIndex item : items) {
+                child(item);
+            }
+            break;
+        }
+        case Node::Tag::EnumVariant:
+        case Node::Tag::GenericParam:
+        case Node::Tag::TupleItem: {
+            child(ast.data(node).pair.a);
+            child(ast.data(node).pair.b);
             break;
         }
         case Node::Tag::Call: {
@@ -142,13 +176,22 @@ void printNode(const AST& ast, NodeIndex node, std::size_t depth,
         case Node::Tag::Paren:
         case Node::Tag::Unary:
         case Node::Tag::Defer:
+        case Node::Tag::GotoStmt:
+        case Node::Tag::LabelStmt:
+        case Node::Tag::Unsafe:
         case Node::Tag::TypePointer:
+        case Node::Tag::TypeSlice:
+        case Node::Tag::TypeOptional:
+        case Node::Tag::TypeConst:
         case Node::Tag::TypeDecl:
         case Node::Tag::TypeFn:
             child(ast.data(node).pair.a);
             break;
         case Node::Tag::Break:
         case Node::Tag::Continue:
+        case Node::Tag::EmptyStmt:
+        case Node::Tag::Capture:
+        case Node::Tag::StructRest:
         case Node::Tag::Identifier:
         case Node::Tag::IntLit:
         case Node::Tag::FloatLit:

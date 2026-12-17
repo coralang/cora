@@ -158,6 +158,8 @@ std::string_view declKindName(DeclKind kind) noexcept {
             return "global";
         case DeclKind::Test:
             return "test";
+        case DeclKind::Comptime:
+            return "comptime";
     }
     return "unknown";
 }
@@ -262,6 +264,36 @@ std::string_view opName(Op op) noexcept {
             return "Break";
         case Op::Continue:
             return "Continue";
+        case Op::Comptime:
+            return "Comptime";
+        case Op::Unsupported:
+            return "Unsupported";
+        case Op::ConstPtrType:
+            return "ConstPtrType";
+        case Op::RefMutType:
+            return "RefMutType";
+        case Op::BoolAnd:
+            return "BoolAnd";
+        case Op::BoolOr:
+            return "BoolOr";
+        case Op::CharLiteral:
+            return "CharLiteral";
+        case Op::Typed:
+            return "Typed";
+        case Op::ForIn:
+            return "ForIn";
+        case Op::IncDec:
+            return "IncDec";
+        case Op::AddrOf:
+            return "AddrOf";
+        case Op::AddrOfMut:
+            return "AddrOfMut";
+        case Op::Slice:
+            return "Slice";
+        case Op::StructType:
+            return "StructType";
+        case Op::BitNot:
+            return "BitNot";
         case Op::Count:
             break;
     }

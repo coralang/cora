@@ -33,7 +33,8 @@ constexpr std::uint32_t c_kind = 0;
 /// @brief Size of the fixed image header.
 constexpr std::size_t c_header_size = 52;
 /// @brief Encoded size of one declaration record.
-constexpr std::size_t c_decl_record_size = 4 + 4 + 1 + 1 + 2 + 32 + 32 + 4;
+constexpr std::size_t c_decl_record_size =
+    4 + 4 + 1 + 1 + 1 + 1 + 32 + 32 + 4 + 4 + 4;
 /// @brief Encoded size of one chunk header.
 constexpr std::size_t c_chunk_header_size = 5 * sizeof(std::uint32_t);
 
@@ -197,9 +198,13 @@ struct DeclRecord {
     std::uint32_t name_len = 0;
     DeclKind kind = DeclKind::Function;
     bool is_export = false;
+    bool has_receiver = false;
+    bool is_extern = false;
     std::array<std::uint8_t, 32> sig_hash{};
     std::array<std::uint8_t, 32> body_hash{};
     std::uint32_t chunk_index = NO_DECL;
+    std::uint32_t owner_off = 0;
+    std::uint32_t owner_len = 0;
 };
 
 /**
@@ -274,12 +279,20 @@ struct DeclRecord {
         record.name_off = reader.u32();
         record.name_len = reader.u32();
         const auto kind_byte = reader.u8();
-        if (kind_byte > static_cast<std::uint8_t>(DeclKind::Test)) {
+        if (kind_byte > static_cast<std::uint8_t>(DeclKind::Comptime)) {
             throw std::runtime_error("invalid CIR declaration kind");
         }
         record.kind = static_cast<DeclKind>(kind_byte);
         record.is_export = reader.u8() != 0;
-        reader.skip(2);  // reserved
+        const std::uint8_t flags = reader.u8();
+        if ((flags & ~3U) != 0) {
+            throw std::runtime_error("invalid CIR declaration flags");
+        }
+        record.has_receiver = (flags & 1U) != 0;
+        record.is_extern = (flags & 2U) != 0;
+        if (reader.u8() != 0) {
+            throw std::runtime_error("invalid CIR declaration flags");
+        }
         const std::span<const std::byte> sig = reader.peek(32);
         std::memcpy(record.sig_hash.data(), sig.data(), sig.size());
         reader.skip(32);
@@ -287,6 +300,8 @@ struct DeclRecord {
         std::memcpy(record.body_hash.data(), body.data(), body.size());
         reader.skip(32);
         record.chunk_index = reader.u32();
+        record.owner_off = reader.u32();
+        record.owner_len = reader.u32();
     }
     const std::uint32_t name_pool_len = reader.u32();
     const std::span<const std::byte> name_pool = reader.peek(name_pool_len);
@@ -298,15 +313,24 @@ struct DeclRecord {
             name_pool_len) {
             throw std::runtime_error("CIR declaration name is out of bounds");
         }
+        if (static_cast<std::uint64_t>(record.owner_off) + record.owner_len >
+            name_pool_len) {
+            throw std::runtime_error("CIR declaration owner is out of bounds");
+        }
         Decl& decl = module.decls[index];
         decl.kind = record.kind;
         decl.is_export = record.is_export;
+        decl.has_receiver = record.has_receiver;
+        decl.is_extern = record.is_extern;
         decl.sig_hash = record.sig_hash;
         decl.body_hash = record.body_hash;
         decl.chunk_index = record.chunk_index;
         decl.name.assign(
             reinterpret_cast<const char*>(name_pool.data()) + record.name_off,
             record.name_len);
+        decl.owner.assign(
+            reinterpret_cast<const char*>(name_pool.data()) + record.owner_off,
+            record.owner_len);
     }
 
     // chunks

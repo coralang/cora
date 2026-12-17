@@ -24,8 +24,10 @@
 //                    then per chunk: ops, data, src, extra, strings
 //
 //   DeclRecord:
-//     u32 name_off, u32 name_len, u8 kind, u8 is_export, u8 flags[2],
-//     u8 sig_hash[32], u8 body_hash[32], u32 chunk_index
+//     u32 name_off, u32 name_len, u8 kind, u8 is_export, u8 flags,
+//     u8 reserved, u8 sig_hash[32], u8 body_hash[32], u32 chunk_index,
+//     u32 owner_off, u32 owner_len
+//     (flags bit 0 = has_receiver, bit 1 = is_extern)
 //
 //   ChunkHeader:
 //     u32 decl_src_start, u32 n_op, u32 n_extra,
