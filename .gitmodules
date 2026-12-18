@@ -1,9 +1,0 @@
-[submodule "deps/argparse"]
-	path = deps/argparse
-	url = https://github.com/djoezeke/argparse.git
-[submodule "deps/mytoml"]
-	path = deps/mytoml
-	url = https://github.com/djoezeke/mytoml.git
-[submodule "deps/blake3"]
-	path = deps/blake3
-	url = https://github.com/BLAKE3-team/BLAKE3.git
