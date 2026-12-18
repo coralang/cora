@@ -13,12 +13,12 @@
 namespace cora::cir {
 
 /**
- * @brief Renders a chunked CIR module as indented text.
+ * @brief Renders a chunked CIR module as an indented instruction tree.
  *
- * The output is diagnostic rather than a stable exchange format: it lists
- * declarations, chunk headers, and decoded instructions with their operands.
- * Structured extras, flags, and literals are rendered in readable form. Use
- * `Writer` for stable bytes.
+ * The output is diagnostic rather than a stable exchange format. Functions
+ * are printed with readable signatures, resolved types, and nested block
+ * regions; instructions use lowercase ZIR-like syntax with `%n` references.
+ * Use `Writer` for stable bytes.
  */
 class Printer {
    public:
@@ -31,11 +31,11 @@ class Printer {
     static void print(const Module& module, std::ostream& out);
 
     /**
-     * @brief Renders one instruction without indentation or a trailing newline.
+     * @brief Renders one instruction in single-line diagnostic syntax.
      *
      * @param[in] chunk Chunk owning the instruction.
      * @param[in] ref Instruction reference.
-     * @return Human-readable instruction text, or an invalid-instruction
+     * @return Human-readable `%n = op(...)` text, or an invalid-instruction
      *         marker when `ref` is out of range.
      */
     [[nodiscard]] static std::string instruction(const Chunk& chunk, Ref ref);

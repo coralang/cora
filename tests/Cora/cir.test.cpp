@@ -111,9 +111,9 @@ TEST_CASE("CIR printer renders declarations and instructions",
     cora::cir::Printer::print(module, out);
     const std::string text = out.str();
 
-    REQUIRE(text.find("decl [0] function add") != std::string::npos);
-    REQUIRE(text.find("Function \"add\"") != std::string::npos);
-    REQUIRE(text.find("Add") != std::string::npos);
+    REQUIRE(text.find("func add(a: i32, b: i32) -> i32") != std::string::npos);
+    REQUIRE(text.find(" = add(") != std::string::npos);
+    REQUIRE(text.find("func main() -> void") != std::string::npos);
 }
 
 TEST_CASE("CIR images roundtrip through Writer and Reader",

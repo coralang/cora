@@ -219,12 +219,12 @@ endif()
 
 set(CORA_GENERATED_INCLUDE_DIR "${PROJECT_BINARY_DIR}/generated/include")
 configure_file(
-    "${CMAKE_CURRENT_SOURCE_DIR}/CoraVersion.h.in"
-    "${CORA_GENERATED_INCLUDE_DIR}/Cora/CoraVersion.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CoraVersion.h.in"
+    "${CORA_GENERATED_INCLUDE_DIR}Cora/CoraVersion.h"
     @ONLY
 )
 configure_file(
-    "${CMAKE_CURRENT_SOURCE_DIR}/CoraVersion.h.in"
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CoraVersion.h.in"
     "${CORA_GENERATED_INCLUDE_DIR}/CoraVersion.h"
     @ONLY
 )
@@ -237,10 +237,6 @@ add_subdirectory(src)
 
 if(CORA_BUILD_TOOLS)
     add_subdirectory(tools)
-endif()
-
-if(CORA_BUILD_SAMPLES)
-    add_subdirectory(samples)
 endif()
 
 if(BUILD_TESTING)
