@@ -1,0 +1,32 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Debug Cora Compiler",
+            "type": "cppvsdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/bin/Debug/cora.exe",
+            "args": [],
+            "cwd": "${workspaceFolder}",
+            "preLaunchTask": "CMake: Build Compiler"
+        },
+        {
+            "name": "Debug Cora Tests",
+            "type": "cppvsdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/bin/Debug/cora-tests.exe",
+            "args": ["--break"],
+            "cwd": "${workspaceFolder}",
+            "preLaunchTask": "CMake: Build Tests"
+        },
+        {
+            "name": "Debug Lexer Benchmark",
+            "type": "cppvsdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/bin/Debug/cora-lexer-benchmark.exe",
+            "args": [],
+            "cwd": "${workspaceFolder}",
+            "preLaunchTask": "CMake: Build Benchmarks"
+        }
+    ]
+}
