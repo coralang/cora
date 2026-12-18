@@ -1,2 +1,1 @@
-# cora
-The Cora Language 
+# The Cora Language
